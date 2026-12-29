@@ -1,0 +1,3119 @@
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts b/apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts
+index 04a872cd2..0f701a823 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts
+@@ -649,6 +649,30 @@ it.effect("mark unread leaves a future snooze untouched", () =>
+   }).pipe(Effect.provide(layerTest)),
+ );
+ 
++it.effect("catch-up acknowledgement only moves forward and stops at the server clock", () =>
++  Effect.gen(function* () {
++    const orchestrator = yield* Orchestrator.OrchestratorV2;
++    const projections = yield* ProjectionStore.ProjectionStoreV2;
++    const { threadId } = yield* completeAndSnoozeThread("catch-up", 60);
++    const before = yield* projections.getThread(threadId);
++    const now = yield* DateTime.now;
++    const acknowledge = (name: string, at: DateTime.Utc) =>
++      orchestrator.dispatch({
++        type: "thread.catch-up.acknowledge",
++        commandId: CommandId.make(`catch-up-${name}`),
++        threadId,
++        caughtUpAt: DateTime.formatIso(at),
++      });
++
++    yield* acknowledge("future", DateTime.add(now, { hours: 1 }));
++    const caughtUp = yield* projections.getThread(threadId);
++    assert.deepEqual(caughtUp, { ...before, caughtUpAt: now });
++
++    yield* acknowledge("earlier", DateTime.subtract(now, { minutes: 5 }));
++    assert.deepEqual(yield* projections.getThread(threadId), caughtUp);
++  }).pipe(Effect.provide(layerTest)),
++);
++
+ it.effect(
+   "dispatches metadata, queue resume and request controls without hydrating unrelated history",
+   () =>
+diff --git a/apps/server/src/orchestration-v2/Orchestrator.ts b/apps/server/src/orchestration-v2/Orchestrator.ts
+index e115ded5a..7797a7cc9 100644
+--- a/apps/server/src/orchestration-v2/Orchestrator.ts
++++ b/apps/server/src/orchestration-v2/Orchestrator.ts
+@@ -745,6 +745,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
+     case "thread.tag.set":
+     case "thread.group.set":
+     case "thread.tool-overrides.set":
++    case "thread.catch-up.acknowledge":
+     case "thread.visit":
+     case "thread.mark-unread":
+     case "thread.metadata.update":
+@@ -4851,6 +4852,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           | "thread.tag.set"
+           | "thread.group.set"
+           | "thread.tool-overrides.set"
++          | "thread.catch-up.acknowledge"
+           | "thread.active.reorder"
+           | "thread.mark-unread"
+           | "thread.metadata.update"
+@@ -5685,6 +5687,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+         }
+         case "thread.tool-overrides.set":
+           return { ...thread, toolOverrides: command.toolOverrides };
++        case "thread.catch-up.acknowledge": {
++          // Read state, like a visit: it never bumps updatedAt, and a skewed client clock cannot pass the server.
++          const caughtUpAt = Option.map(DateTime.make(command.caughtUpAt), (at) =>
++            DateTime.min(at, now),
++          );
++          if (Option.isNone(caughtUpAt)) return thread;
++          const movesForward =
++            thread.caughtUpAt == null ||
++            DateTime.toEpochMillis(caughtUpAt.value) > DateTime.toEpochMillis(thread.caughtUpAt);
++          return movesForward ? { ...thread, caughtUpAt: caughtUpAt.value } : thread;
++        }
+         case "thread.group.set":
+           return groupSnoozedUntil === null
+             ? { ...thread, group: command.group }
+@@ -6210,6 +6223,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       });
+       return;
+     }
++    if (command.type === "thread.catch-up.acknowledge" && updatedThread === thread) return;
+     const eventType = (() => {
+       switch (command.type) {
+         case "thread.archive":
+@@ -6241,6 +6255,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           return "thread.tags-updated" as const;
+         case "thread.tool-overrides.set":
+           return "thread.tool-overrides-updated" as const;
++        case "thread.catch-up.acknowledge":
++          return "thread.caught-up" as const;
+         case "thread.mark-unread":
+           return "thread.marked-unread" as const;
+         case "thread.workspace.move":
+@@ -18085,6 +18101,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+       case "thread.tag.set":
+       case "thread.group.set":
+       case "thread.tool-overrides.set":
++      case "thread.catch-up.acknowledge":
+       case "thread.mark-unread":
+       case "thread.pull-request.link":
+       case "thread.pull-request.unlink":
+@@ -18577,8 +18594,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
+           pendingRestartStop !== undefined ||
+           isUnobservedAcknowledgement(command) ||
+           command.type === "thread.background-work.settle" ||
+-          // A stale visit changes no read state.
++          // A stale visit or catch-up changes no read state.
+           command.type === "thread.visit" ||
++          command.type === "thread.catch-up.acknowledge" ||
+           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
+           command.type === "thread.pull-request-watch.checks-reopen" ||
+           command.type === "thread.interrupt.unresponsive" ||
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index a595b97ff..e0f384814 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -1342,6 +1342,7 @@ export function applyToProjection(
+     case "thread.active-reordered":
+     case "thread.tags-updated":
+     case "thread.tool-overrides-updated":
++    case "thread.caught-up":
+     case "thread.pull-request-synced":
+     case "thread.issue-synced":
+       return {
+@@ -2907,6 +2908,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+             case "thread.active-reordered":
+             case "thread.tags-updated":
+             case "thread.tool-overrides-updated":
++            case "thread.caught-up":
+             case "thread.visited":
+             case "thread.marked-unread":
+             case "thread.metadata-updated":
+@@ -3809,6 +3811,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
+             event.type !== "thread.active-reordered" &&
+             event.type !== "thread.tags-updated" &&
+             event.type !== "thread.tool-overrides-updated" &&
++            event.type !== "thread.caught-up" &&
+             event.type !== "thread.visited" &&
+             event.type !== "thread.visit-recorded" &&
+             event.type !== "thread.marked-unread" &&
+diff --git a/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts b/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
+index 8f39fd792..2b3297315 100644
+--- a/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
++++ b/apps/server/src/orchestration-v2/testkit/OrchestratorScenario.ts
+@@ -157,6 +157,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
+     case "thread.tag.set":
+     case "thread.group.set":
+     case "thread.tool-overrides.set":
++    case "thread.catch-up.acknowledge":
+     case "thread.visit":
+     case "thread.mark-unread":
+     case "thread.metadata.update":
+diff --git a/apps/server/src/relay/AgentAwarenessRelay.ts b/apps/server/src/relay/AgentAwarenessRelay.ts
+index bc6cbf17f..addeb1b3a 100644
+--- a/apps/server/src/relay/AgentAwarenessRelay.ts
++++ b/apps/server/src/relay/AgentAwarenessRelay.ts
+@@ -108,6 +108,7 @@ function shouldPublishAgentAwarenessEvent(
+     case "thread.active-reordered":
+     case "thread.tags-updated":
+     case "thread.tool-overrides-updated":
++    case "thread.caught-up":
+     case "thread.visited":
+     case "thread.visit-recorded":
+     case "thread.marked-unread":
+diff --git a/apps/web/index.html b/apps/web/index.html
+index 7f8be6fa9..6bec81be7 100644
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -7,8 +7,7 @@
+       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+     />
+     <meta name="theme-color" content="#000000" />
+-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
++    <link rel="icon" href="/squadron.svg" type="image/svg+xml" sizes="any" />
+     <link rel="manifest" href="/manifest.webmanifest" />
+     <script>
+       (() => {
+@@ -690,13 +689,13 @@
+       if (desktopDisplayName) document.title = desktopDisplayName;
+     </script>
+     <!-- vite.config.ts stamps the web build's channel into this title. -->
+-    <title>T3 Code</title>
++    <title>Black Squadron</title>
+   </head>
+   <body>
+     <div id="root">
+       <div id="boot-shell">
+-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
+-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
++        <div id="boot-shell-card" aria-label="Black Squadron splash screen">
++          <img id="boot-shell-logo" src="/squadron.svg" alt="Black Squadron" />
+           <p id="boot-shell-progress" role="status" aria-live="polite"></p>
+         </div>
+       </div>
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 6e9a7db63..9a77e356f 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -87,6 +87,7 @@
+     "speech-rule-engine": "4.1.5",
+     "sql.js": "1.15.0",
+     "tailwind-merge": "^3.4.0",
++    "three": "0.180.0",
+     "tiff": "7.1.3",
+     "use-sync-external-store": "^1.6.0",
+     "zustand": "^5.0.11"
+@@ -104,6 +105,7 @@
+     "@types/react": "catalog:",
+     "@types/react-dom": "catalog:",
+     "@types/sql.js": "1.4.11",
++    "@types/three": "0.180.0",
+     "@types/use-sync-external-store": "^0.0.6",
+     "@vercel/config": "^0.3.0",
+     "@vitejs/plugin-react": "^6.1.2",
+diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
+index 26d1c2e0d..2eebad148 100644
+--- a/apps/web/public/manifest.webmanifest
++++ b/apps/web/public/manifest.webmanifest
+@@ -1,7 +1,7 @@
+ {
+   "id": "/",
+-  "name": "T3 Code",
+-  "short_name": "T3 Code",
++  "name": "Black Squadron",
++  "short_name": "Black Squadron",
+   "start_url": "/",
+   "scope": "/",
+   "display": "standalone",
+@@ -9,25 +9,9 @@
+   "theme_color": "#161616",
+   "icons": [
+     {
+-      "src": "/favicon-32x32.png",
+-      "sizes": "32x32",
+-      "type": "image/png"
+-    },
+-    {
+-      "src": "/apple-touch-icon.png",
+-      "sizes": "180x180",
+-      "type": "image/png"
+-    },
+-    {
+-      "src": "/icon-192x192.png",
+-      "sizes": "192x192",
+-      "type": "image/png",
+-      "purpose": "any"
+-    },
+-    {
+-      "src": "/icon-512x512.png",
+-      "sizes": "512x512",
+-      "type": "image/png",
++      "src": "/squadron.svg",
++      "sizes": "any",
++      "type": "image/svg+xml",
+       "purpose": "any"
+     }
+   ]
+diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
+index bf5b76f0d..99f1e97cc 100644
+--- a/apps/web/src/branding.ts
++++ b/apps/web/src/branding.ts
+@@ -19,16 +19,17 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
+ export const HOSTED_APP_CHANNEL =
+   hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
+ export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
+-export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
++export const APP_BASE_NAME = "Black Squadron";
+ export const APP_STAGE_LABEL =
+   injectedDesktopAppBranding?.stageLabel ??
+   resolveWebAppStageLabel({
+     hostedAppChannel: HOSTED_APP_CHANNEL,
+     development: import.meta.env.DEV,
+   });
+-export const APP_DISPLAY_NAME =
+-  injectedDesktopAppBranding?.displayName ??
+-  formatAppDisplayName({ baseName: APP_BASE_NAME, stageLabel: APP_STAGE_LABEL });
++export const APP_DISPLAY_NAME = formatAppDisplayName({
++  baseName: APP_BASE_NAME,
++  stageLabel: APP_STAGE_LABEL,
++});
+ export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
+ export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
+ // Redirects to the App Store or Google Play to match the phone that opens it.
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index dae338a89..921d6f25d 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -364,6 +364,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+ import { resolveScrollToEndClearance } from "./composerFooterLayout";
+ import { ChatHeader } from "./chat/ChatHeader";
++import { Workbench } from "./workbench/Workbench";
+ import { useSideChat } from "./chat/useSideChat";
+ import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+ import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
+@@ -4060,6 +4061,21 @@ export default function ChatView(props: ChatViewProps) {
+           </header>
+         )}
+ 
++        {!embedded && activeThreadRef && (
++          <Workbench
++            key={activeThreadKey}
++            contextWindow={activeContextWindow}
++            isCompacting={isCompacting}
++            threadRef={activeThreadRef}
++            projectCwd={gitCwd}
++            projectId={activeProject && !activeProject.isScratch ? activeProject.id : null}
++            projectName={activeProject?.isScratch ? undefined : activeProject?.title}
++            threadTitle={activeThread.title}
++            providerInstanceId={activeProviderInstanceId}
++            canOperate={canOperateThread}
++            hasThread={isServerThread}
++          />
++        )}
+         <div className="relative flex min-h-0 min-w-0 flex-1">
+           <ThreadFindCanvas
+             findOptions={{
+diff --git a/apps/web/src/components/T3AppIcon.tsx b/apps/web/src/components/T3AppIcon.tsx
+index 7e3ebef56..95b590aa5 100644
+--- a/apps/web/src/components/T3AppIcon.tsx
++++ b/apps/web/src/components/T3AppIcon.tsx
+@@ -1,6 +1,5 @@
+-// The production icon, as GitHub shows the T3 Code app, whatever this build's channel.
+-import appIconUrl from "../../../../assets/prod/t3-black-web-apple-touch-180.png";
++import { AppWindowIcon } from "lucide-react";
+ 
+ export function T3AppIcon(props: { readonly className?: string }) {
+-  return <img src={appIconUrl} alt="" className={props.className} />;
++  return <AppWindowIcon className={props.className} aria-hidden="true" />;
+ }
+diff --git a/apps/web/src/components/T3Wordmark.tsx b/apps/web/src/components/T3Wordmark.tsx
+index d0882a5dd..bb3d50867 100644
+--- a/apps/web/src/components/T3Wordmark.tsx
++++ b/apps/web/src/components/T3Wordmark.tsx
+@@ -1,12 +1,21 @@
+ import type { SVGProps } from "react";
+ 
++export const SQUADRON_BRAND_NAME = "Black Squadron";
++
+ export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
+   return (
+-    <svg {...props} viewBox="15.5309 37 94.3941 56.96" xmlns="http://www.w3.org/2000/svg">
+-      <path
+-        d="M33.4509 93V47.56H15.5309V37H64.3309V47.56H46.4109V93H33.4509ZM86.7253 93.96C82.832 93.96 78.9653 93.4533 75.1253 92.44C71.2853 91.3733 68.032 89.88 65.3653 87.96L70.4053 78.04C72.5386 79.5867 75.0186 80.8133 77.8453 81.72C80.672 82.6267 83.5253 83.08 86.4053 83.08C89.6586 83.08 92.2186 82.44 94.0853 81.16C95.952 79.88 96.8853 78.12 96.8853 75.88C96.8853 73.7467 96.0586 72.0667 94.4053 70.84C92.752 69.6133 90.0853 69 86.4053 69H80.4853V60.44L96.0853 42.76L97.5253 47.4H68.1653V37H107.365V45.4L91.8453 63.08L85.2853 59.32H89.0453C95.9253 59.32 101.125 60.8667 104.645 63.96C108.165 67.0533 109.925 71.0267 109.925 75.88C109.925 79.0267 109.099 81.9867 107.445 84.76C105.792 87.48 103.259 89.6933 99.8453 91.4C96.432 93.1067 92.0586 93.96 86.7253 93.96Z"
+-        fill="currentColor"
+-      />
++    <svg
++      xmlns="http://www.w3.org/2000/svg"
++      fill="none"
++      stroke="currentColor"
++      strokeWidth="1.9"
++      strokeLinecap="round"
++      strokeLinejoin="round"
++      {...props}
++      viewBox="0 0 32 32"
++    >
++      <path d="M16 2 20 16 28 24V27L19 24 16 28 13 24 4 27V24L12 16Z" />
++      <path d="M16 12V18 M8 20V12 M24 20V12 M12 25V28 M20 25V28" />
+     </svg>
+   );
+ }
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 4f1d8b85e..af8f7d125 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -1,4 +1,5 @@
+ import { copySnapshot } from "./copySnapshot";
++import { launchHyperspace } from "./launchHyperspace";
+ import { VoiceInputSetup } from "./VoiceInputSetup";
+ import { useComposerTypingGuard } from "./useComposerTypingGuard";
+ import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
+@@ -2851,6 +2852,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     });
+     setComposerSubmissionError(submission.validationMessage);
+     if (!submission.didDispatch) return false;
++    launchHyperspace(composerFormRef.current);
+     onTypingGuardSend();
+     if (shouldBlurMobileComposerOnSubmit()) {
+       blurMobileComposerAfterSend();
+@@ -4512,7 +4514,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+         if (isInsideRestingComposerControlScope(event.target)) return;
+         composerMentionDragHandlers.onDrop(event);
+       }}
+-      className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
++      className="relative mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
+       data-chat-composer-form="true"
+       {...threadContextDropTargetProps()}
+     >
+diff --git a/apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx b/apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx
+index 0c6edbe8b..ac42d91dc 100644
+--- a/apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx
++++ b/apps/web/src/components/chat/ComposerPrimaryActions.browser.test.tsx
+@@ -186,3 +186,23 @@ it("swaps the collapsed composer's send button for Stop while a turn can be stop
+   expect(onSend).toHaveBeenCalledTimes(1);
+   expect(screen.getByRole("button", { name: "Send message" }).element()).toBe(send);
+ });
++
++it("shows the same fighter for a new message and a steer, while queue stays distinct", async () => {
++  const actions = (running: boolean, queue = false) => (
++    <ComposerPrimaryActions
++      {...setup()}
++      isRunning={running}
++      hasSendableContent
++      canInterrupt={running}
++      followUpBehavior={queue ? "queue" : "steer"}
++    />
++  );
++  await using screen = await render(actions(false));
++  const fighter = (name: string) =>
++    screen.getByRole("button", { name, exact: true }).element().querySelector("[data-interceptor]");
++  expect(fighter("Submit message")).not.toBeNull();
++  await screen.rerender(actions(true));
++  expect(fighter("Steer message")).not.toBeNull();
++  await screen.rerender(actions(true, true));
++  expect(fighter("Queue message")).toBeNull();
++});
+diff --git a/apps/web/src/components/chat/ComposerPrimaryActions.tsx b/apps/web/src/components/chat/ComposerPrimaryActions.tsx
+index fe9f81e67..0268bf9c6 100644
+--- a/apps/web/src/components/chat/ComposerPrimaryActions.tsx
++++ b/apps/web/src/components/chat/ComposerPrimaryActions.tsx
+@@ -7,14 +7,7 @@ import {
+   type ReactNode,
+ } from "react";
+ import { msg, useGT, useMessages } from "gt-react";
+-import {
+-  CheckIcon,
+-  ChevronLeftIcon,
+-  Minimize2Icon,
+-  PlayIcon,
+-  CornerUpRightIcon,
+-  ListPlusIcon,
+-} from "lucide-react";
++import { CheckIcon, ChevronLeftIcon, Minimize2Icon, PlayIcon, ListPlusIcon } from "lucide-react";
+ import { useEnvironmentIdentificationMode } from "~/hooks/useSettings";
+ import { useFormattingLocale } from "~/i18n/I18nProvider";
+ import type { MessageResolver } from "~/i18n/messages";
+@@ -491,17 +484,21 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
+         <CheckIcon className="size-4" aria-hidden="true" />
+       ) : isRunning && isQueuing ? (
+         <ListPlusIcon className="size-4" aria-hidden="true" />
+-      ) : isRunning ? (
+-        <CornerUpRightIcon className="size-4" aria-hidden="true" />
+       ) : (
+-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+-          <path
+-            d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
+-            stroke="currentColor"
+-            strokeWidth="1.8"
+-            strokeLinecap="round"
+-            strokeLinejoin="round"
+-          />
++        <svg
++          data-interceptor=""
++          width="22"
++          height="22"
++          viewBox="0 0 32 32"
++          fill="none"
++          aria-hidden="true"
++          stroke="currentColor"
++          strokeWidth="1.9"
++          strokeLinecap="round"
++          strokeLinejoin="round"
++        >
++          <path d="M16 2 20 16 28 24V27L19 24 16 28 13 24 4 27V24L12 16Z" />
++          <path d="M16 12V18 M8 20V12 M24 20V12 M12 25V28 M20 25V28" />
+         </svg>
+       )}
+     </button>
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index 28c7d064b..ea90c9ae7 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -17,7 +17,7 @@ import { hasMcpFailuresAtom } from "../../state/presentation";
+ import { primaryServerKeybindingsAtom } from "../../state/server";
+ import { cn } from "../../lib/utils";
+ import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+-import { T3Wordmark } from "../T3Wordmark";
++import { SQUADRON_BRAND_NAME, T3Wordmark } from "../T3Wordmark";
+ import {
+   resolveEnvironmentIdentificationPillLabel,
+   resolveSidebarStageBackdropVariant,
+@@ -175,7 +175,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+   const gt = useGT();
+   return (
+     <Link
+-      aria-label={gt`T3 Code home`}
++      aria-label={gt`${{ name: SQUADRON_BRAND_NAME }} home`}
+       className={cn(
+         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+         onBackdrop ? "text-white" : "text-foreground",
+@@ -189,16 +189,15 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+ 
+ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+   return (
+-    <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
+-      <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
++    <span className="inline-flex min-w-0 items-center gap-1 text-sm font-medium tracking-tight">
++      <T3Wordmark aria-hidden className="size-5 shrink-0 text-workbench-focus" />
+       <span
+         className={cn(
+           "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
+           onBackdrop ? "text-white/70" : "text-muted-foreground",
+         )}
+       >
+-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+-        {"Code"}
++        {SQUADRON_BRAND_NAME}
+       </span>
+     </span>
+   );
+diff --git a/apps/web/src/components/ui/standalone-page.tsx b/apps/web/src/components/ui/standalone-page.tsx
+index 987c4c09a..56ae5aa13 100644
+--- a/apps/web/src/components/ui/standalone-page.tsx
++++ b/apps/web/src/components/ui/standalone-page.tsx
+@@ -1,6 +1,6 @@
+ import type { ReactNode } from "react";
+ 
+-import { T3Wordmark } from "../T3Wordmark";
++import { SQUADRON_BRAND_NAME, T3Wordmark } from "../T3Wordmark";
+ 
+ export function StandalonePage({ children }: { readonly children: ReactNode }) {
+   return (
+@@ -23,10 +23,9 @@ export function StandalonePageHeader({
+   return (
+     <>
+       <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
+-        <span className="flex items-baseline gap-1.5" role="img" aria-label="T3 Code">
+-          <T3Wordmark className="h-3 w-auto shrink-0 text-foreground" aria-hidden />
+-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+-          <span className="text-lg font-medium tracking-tight">Code</span>
++        <span className="flex items-center gap-1.5">
++          <T3Wordmark className="size-5 shrink-0 text-[#ff4357]" aria-hidden />
++          <span className="text-lg font-medium tracking-tight">{SQUADRON_BRAND_NAME}</span>
+         </span>
+         {context ? <span className="text-sm">{context}</span> : null}
+       </div>
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index 91ab26285..b157a0aa0 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -21458,7 +21458,6 @@
+   "5d79960ab601b701": "Tastenkürzel wählen",
+   "2fbd421139ce3c29": "Zurück",
+   "c4828c33d09ed09c": "Vorwärts",
+-  "18600b36873c0a35": "T3-Code-Startseite",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -23523,5 +23522,203 @@
+   "66825eec862c9c1c": "Schalte nur ein, was du ausprobieren möchtest. Du kannst alles hier später wieder ausschalten.",
+   "454bb336dd9f898e": "Zurück",
+   "0cba1f5dd57f69fe": "Verstanden",
+-  "7fb7ec3e37bcad13": "Speichern fehlgeschlagen. Versuch es noch einmal."
++  "7fb7ec3e37bcad13": "Speichern fehlgeschlagen. Versuch es noch einmal.",
++  "8c1e9eab4726fd83": "Pläne",
++  "b8a0c02f35d8ca60": "Tests",
++  "63bca945aaf88c61": "Ergebnisse",
++  "a0f313bfb6c253ec": "Aktivität filtern",
++  "cc61c0e08d01bcfe": "Alle",
++  "d7cf90dce629456e": "Filter kombinieren",
++  "3a715cdd915d06c5": "Wiedergeben",
++  "addc7f3b72bc48c6": "Ansicht zurücksetzen",
++  "59654829915877a1": [["visible"], " von ", ["total"], " Aktivitäten"],
++  "3735799fa7261705": "Aufruf ansehen",
++  "94d72955a4e79a2e": ["Aufruf ", ["index"], " von ", ["count"]],
++  "9d35932925b4737b": "Tests ausführen",
++  "6d680bb6ae870bb0": "Build ausführen",
++  "53944bfd77186378": "Prüfungen ausführen",
++  "8a967c800a13bac4": [["action"], " ausführen"],
++  "05245960ba341f43": "Dateien suchen",
++  "03d06bf1a4d8d0a2": "Code durchsuchen",
++  "a2786f9d562e6101": "In diesem Lauf wurde noch keine Aktivität aufgezeichnet.",
++  "6e12efad5db3f872": "Wieder zusammensetzen",
++  "23e191e35d1d90c0": "Auseinandernehmen",
++  "6c73949f088402b7": "Wiedergabe pausieren",
++  "b70c0807923bcd4f": "Zum Drehen ziehen",
++  "1a7b3c715df9e765": "Aktivität verfolgen",
++  "3ace8ba8b389472d": "Warten auf Aktivität im Thread…",
++  "909a53cf84c01bb3": "Die Karte erscheint, sobald dieser Thread einen aufgezeichneten Lauf hat.",
++  "2a4938364ca8e4ce": ["Lauf ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Simulierte Wiedergabe",
++  "3a5a0c1e6e7019a8": "Aufgezeichneter Lauf",
++  "0c3b83b773b0e0ca": "Agenten-Karte",
++  "f3b493e6861c276b": "Lauf",
++  "1cd8f835bab931bb": "Plan",
++  "19b5de43dfdebc14": "Werkzeug",
++  "191d679d77d4fa30": "Datei",
++  "8bcb2174415df170": "Ergebnis",
++  "ac281446acbaf885": ["Lauf ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Ausgabe des Laufs",
++  "ab7f345343d46446": "Aufgabenliste",
++  "239e02315a53e240": "Nachricht",
++  "64db2672e6471a54": "Keine weiteren Details im geladenen Datensatz.",
++  "85713031c2c61eb8": "Vollständiger Datensatz wird geladen…",
++  "410595675df3fad6": "Vollständiger Datensatz nicht verfügbar.",
++  "cee46ae7b73c63e1": "Dreidimensionale Laufkarte. Zum Drehen ziehen oder Pfeiltasten verwenden.",
++  "e968b80a38a09e77": ["Seit ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "In diesem Thread wurde noch nichts aufgezeichnet.",
++  "fb8a0e9fa2d3ab45": "Du bist auf dem neuesten Stand.",
++  "732f57ffb1cbffe8": "Als gelesen markieren",
++  "a400c4040bb2a105": "Freigabe",
++  "f1e1dc74eb233c16": "Plan",
++  "720f25616c25c759": "Bring mich auf den neuesten Stand",
++  "8a6100aad96222a6": "Werkbank",
++  "92cac16fe1d501cd": "Knotenbeschriftung",
++  "fb184d5ab1603ad0": "Änderungen zurücksetzen",
++  "0dce9324abeab5ba": [["min"], " bis ", ["max"], " · Punkte: ", ["count"]],
++  "8aeb99c86077e3ee": [" · Neustarts: ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " über die Schritte"],
++  "ab4abecf34df9300": "Schritt",
++  "e2b6fe24740468d6": "Datei wird gelesen…",
++  "16b462401513dd1f": "In diesem Log wurden keine numerischen Spalten gefunden.",
++  "1d818963497b9c49": "SVG exportieren",
++  "02a28eee18a546c7": "Dieser Thread hat keinen Workspace-Ordner, aus dem gezeichnet werden kann.",
++  "508fd4e05d2bbf18": "Quelldatei suchen",
++  "d5422365b22802bf": "Diagramme",
++  "0a12fa2f5120f706": "Aussagen",
++  "098b9e2f07fce0ea": "Bestätigt",
++  "e29071a021532451": "Widersprochen",
++  "3960c60b8c00b206": "Unbestätigt",
++  "a43a8e102b000575": ["Konfidenz ", ["value"]],
++  "4f932403d45f9863": "Ideen nach Rang",
++  "623090ac3362ffcf": "Schätzung",
++  "5ad8b51da8846e31": ["Erwarteter Nutzen: ", ["payoff"]],
++  "a3218820ae8e5cd4": "Gelesen und bestätigt",
++  "8065abb23705ed5e": "Nicht bestätigt",
++  "aed35a2f23f6ec4d": ["Geprüft: ", ["commit"], " mit nicht committeten Änderungen"],
++  "14483bbc88fb7985": ["Geprüft: ", ["commit"]],
++  "3cea00906d57234e": "Keine Befunde, die die Belege stützen.",
++  "b8a476b047eed214": "Hoch",
++  "1385dbf1d12edecf": "Mittel",
++  "864a3c4e018e6a72": "Niedrig",
++  "09ff3edb8ba6a089": "Fehlende Vergleichswerte:",
++  "c7c132756263a3ca": "Günstigste Prüfung:",
++  "28a95931a187e6b6": "Das Ergebnis hatte nicht die erwartete Form. Rohdaten:",
++  "8899697905326c7f": "Forschungsfrage",
++  "d6a50fa2a1287d73": "Was kritisiert werden soll",
++  "ac7a8c4464d6f0f8": "Was soll recherchiert werden? Nenne den Umfang und was eine gute Antwort entscheidet.",
++  "76d48d16817ce45f": "Was soll kritisiert werden? Leer lassen, um den aktuellen Stand des Projekts zu prüfen.",
++  "ef604ce826a52538": "Der Lauf konnte nicht gestartet werden. Prüfe, ob der Anbieter des Threads verfügbar ist.",
++  "17a49f61284b72b6": "Du kannst Ergebnisse lesen, aber diese Verbindung kann keine Läufe starten.",
++  "8b5510c51c36576a": "Recherche starten",
++  "3f0484a432dd369c": "Kritik starten",
++  "cdd2f205d8f3b9f9": "In diesem Thread gibt es noch keine Recherche. Ergebnisse bleiben hier, wenn du ihn erneut öffnest.",
++  "b1adcc1500e6b00b": "In diesem Thread gibt es noch keine Kritik. Ergebnisse bleiben hier, wenn du ihn erneut öffnest.",
++  "828e9f7f9a47d49a": ["Ergebnis gespeichert ", ["time"]],
++  "5563b18884fed7e1": ["Unteraufgaben: ", ["count"]],
++  "e3f56802d7667317": "Läuft. Der Fortschritt erscheint auch im Thread; du kannst dies schließen und später zurückkommen.",
++  "04e34e5a8946923d": "Dieser Lauf endete ohne gespeichertes Ergebnis. Seine Nachrichten stehen im Thread.",
++  "383a32ce311eaaf0": [["min"], " bis ", ["max"], " · Schritte ", ["from"], " bis ", ["to"]],
++  "5880701135d2e0ac": [["name"], " auf gemeinsamer Schrittachse (Läufe: ", ["count"], ")"],
++  "4edd412fbd00df52": "Dieser Thread hat keinen Workspace-Ordner, aus dem Läufe gelesen werden können.",
++  "f1f5794b0b2e62cf": "Skalare Logs (.csv, .tsv, .jsonl) zum Vergleichen suchen",
++  "f1a514c4070e3887": "Lauf-Logs suchen",
++  "8d1decc3cb49f950": "Keine passenden skalaren Logs. Versuche den Namen eines Lauf-Ordners.",
++  "140c8750a390bd52": "Wähle bis zu sechs Logs. Metriken mit gleichem Namen werden auf einer Schrittachse zusammen gezeichnet.",
++  "43ad373615f72285": ["Geladen: ", ["loaded"], " von ", ["total"], " Logs"],
++  "91c02fa74a38e0b2": [
++    "Metriken: ",
++    ["metrics"],
++    " · Neustarts: ",
++    ["restarts"],
++    " · Konfigurationen: ",
++    ["configs"],
++    " · Checkpoints: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "nur der Anfang dieses Logs wurde geladen",
++  "108be5bfa4be07f4": "In diesen Logs gibt es noch keine numerischen Reihen.",
++  "c623c9d4e791bf39": "Tiefenrecherche",
++  "5e44554e5275a937": "Kritiker",
++  "34a4cead43e778fb": "Trainingsläufe",
++  "ff536c002d8775c2": "Verwende im Notizfeld dein übliches Tastenkürzel zum Einfügen.",
++  "92e2b8d130494704": "Markiere Text im Notizfeld und verwende dein übliches Tastenkürzel zum Kopieren.",
++  "b6dcb2fa48656b5b": "Nur in diesem Browser",
++  "864bc45e0f32e2af": "Halte einen Gedanken fest oder füge etwas zum Aufbewahren ein.",
++  "7ce1df46c2c65a2d": "Der lokale Speicher ist nicht verfügbar. Kopiere deine Notizen vor dem Schließen.",
++  "c28ca8b282ae2b58": "Lokal gespeichert",
++  "2a31cc0348bf33f1": "Notizen kopieren",
++  "dd453a0d36748bad": "Der Skillname konnte nicht kopiert werden.",
++  "ddc64ac45bcf6904": [["skill"], " kopieren"],
++  "56b74515b80d312a": "Skills suchen",
++  "aae51be36d25446c": "Für dieses Projekt empfohlen",
++  "4186b778525d3b19": "Verfügbare Skills",
++  "71d963d95c199da6": "Suche nach Skills …",
++  "c37abb468bc8459c": "Keine passenden Skills.",
++  "6f8429f2318d4c4e": "Dieser Anbieter hat hier keine verfügbaren Skills.",
++  "6cc82bde86a2de6c": "Projekt-Skills",
++  "76eb6d4a062b92f5": "Notizblock",
++  "3804365f4e47e7ff": "Wähle einen Anbieter aus, um seine Skills zu sehen.",
++  "0d9623f0f93951c6": "Workbench einklappen",
++  "05fac5d02583f029": "Letzte Aktivität",
++  "44b7c08477214aeb": "Anfrage",
++  "ddf1401b513c827d": "Eintrag ansehen",
++  "cb3dc639f8c24984": "Letzter Lauf",
++  "05cc69253c973f86": "Antwort erforderlich",
++  "e6a26e148e451b3e": "Entscheidung",
++  "a60d1dc88ea7ef30": "Ergebnis",
++  "9f6c523d5c8281ea": "In Bearbeitung",
++  "2e16413e536035e5": ["Geänderte Dateien · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Frühere Aktualisierungen anzeigen (", ["count"], ")"],
++  "c48a155ed348724a": "Die Arbeit läuft. Es gibt noch keine neue Zusammenfassung.",
++  "f3d3d9890541d54b": ["Geladene Aktivitäten seit ", ["time"], " werden angezeigt."],
++  "b18e3e588eda37c4": "Genehmigt",
++  "f9a4396a1dff2daf": "Zwischen diesen Paketen wurden keine expliziten lokalen Abhängigkeiten gefunden.",
++  "1693ab75b92cf0f7": "In diesem Workflow wurden keine Abhängigkeiten zwischen Jobs gefunden.",
++  "83df9ca305dc88d1": ["Knoten: ", ["count"], " · Verbindungen: ", ["links"]],
++  "3a604c4f1d65364b": [" · Unverbunden: ", ["count"]],
++  "d87f14c8d9a1e099": "Übersicht",
++  "4fb0df8685b13af1": "Knoten suchen",
++  "19515568dc49eeba": "Abhängigkeitsdiagramm. Wähle einen Knoten aus, um seine Verbindungen zu sehen.",
++  "298b6922353f0e4d": ["Verbindungen (", ["count"], ")"],
++  "6428962d6baba201": "Keine Verbindungen in der geladenen Quelle.",
++  "931ceeb630e6fe9e": "Hängt ab von",
++  "ece5581296a3067a": "Erforderlich für",
++  "7b0dbafae8194d6b": [
++    "Anzeige: ",
++    ["shown"],
++    " von ",
++    ["total"],
++    " Knoten. Wähle einen Knoten aus, um seine Verbindungen zu sehen."
++  ],
++  "4f5d268968806cc8": "Ziehe einen Knoten oder verschiebe ihn mit den Pfeiltasten.",
++  "7733a0966bb554ca": ["Gelesene Manifeste: ", ["count"]],
++  "aa31d7b96c666fd6": ["Revision ", ["revision"]],
++  "49ac87cca09b853e": "Einige Quelldateien wurden ausgelassen oder konnten nur teilweise gelesen werden.",
++  "3bdda8dde2891120": "Es wurden keine lesbaren Pakete mit Namen gefunden.",
++  "ba902732e8ebe058": "In diesem Workflow wurden keine lesbaren Jobs gefunden.",
++  "36f04464a344e4cd": "Dieses Protokoll konnte nur teilweise gelesen werden.",
++  "3bb68d0256671334": "Paketmanifeste werden gelesen …",
++  "da0283a264f371af": "Workspace-Pakete",
++  "d51ec44da700aa45": "Zusammenhängendes Diagramm wird gesucht …",
++  "6b67885706c30ef9": "Workflow, package.json oder Metrikprotokoll suchen",
++  "2ef0267bd5152505": "Keine passenden unterstützten Dateien.",
++  "f6709876b351298a": "Dateisuche schließen",
++  "2d953f6a28ba58e5": "Datei auswählen",
++  "e222b54ff1eae569": "Quelle automatisch auswählen",
++  "3f8be75de62f42e8": ["Entspricht „", ["word"], "“"],
++  "3821eca83a8bf846": "Projekt-Skill",
++  "17633790e9ab99c7": "Der Anbieter hat noch keine Angaben zur Kontextnutzung gemeldet.",
++  "861d821b6f30ad27": [["used"], " Tokens verwendet"],
++  "3fa4196fe691c4be": [["used"], " von ", ["capacity"], " Tokens"],
++  "5ae1b29209dddc03": [["tokens"], " Tokens übrig"],
++  "88b58bdec674606b": "Kapazität unbekannt",
++  "5279879db8e6f6ec": ["Bei ", ["tokens"], " Tokens automatisch komprimieren"],
++  "ab10c4cdfe1b9035": "Kontext wird komprimiert …",
++  "212bbcc5aa151dc6": ["Startseite von ", ["name"]],
++  "717cb7cf7af9b7e6": "Leiste anpassen",
++  "b35f3e01cce70c76": "Zurücksetzen",
++  "869247bb98f5e773": "Kontext am Desktop öffnen",
++  "284bf625b291d509": "Black Squadron-Design verwenden",
++  "f401c404eb513afd": "Design konnte nicht angewendet werden."
+ }
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index 13c993ddf..b2d4c11f6 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -21106,7 +21106,6 @@
+   "5d79960ab601b701": "Choose shortcut",
+   "2fbd421139ce3c29": "Go back",
+   "c4828c33d09ed09c": "Go forward",
+-  "18600b36873c0a35": "T3 Code home",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -23148,5 +23147,203 @@
+   "66825eec862c9c1c": "Turn on only what you want to try. You can turn any of them off here later.",
+   "454bb336dd9f898e": "Go back",
+   "0cba1f5dd57f69fe": "I understand",
+-  "7fb7ec3e37bcad13": "Couldn't save. Try again."
++  "7fb7ec3e37bcad13": "Couldn't save. Try again.",
++  "8c1e9eab4726fd83": "Plans",
++  "b8a0c02f35d8ca60": "Tests",
++  "63bca945aaf88c61": "Results",
++  "a0f313bfb6c253ec": "Filter activity",
++  "cc61c0e08d01bcfe": "All",
++  "d7cf90dce629456e": "Combine filters",
++  "3a715cdd915d06c5": "Replay",
++  "addc7f3b72bc48c6": "Reset view",
++  "59654829915877a1": [["visible"], " of ", ["total"], " activities"],
++  "3735799fa7261705": "Inspect call",
++  "94d72955a4e79a2e": ["Call ", ["index"], " of ", ["count"]],
++  "9d35932925b4737b": "Run tests",
++  "6d680bb6ae870bb0": "Run build",
++  "53944bfd77186378": "Run checks",
++  "8a967c800a13bac4": ["Run ", ["action"]],
++  "05245960ba341f43": "Find files",
++  "03d06bf1a4d8d0a2": "Search code",
++  "a2786f9d562e6101": "No recorded activity in this run yet.",
++  "6e12efad5db3f872": "Reassemble",
++  "23e191e35d1d90c0": "Take it apart",
++  "6c73949f088402b7": "Pause replay",
++  "b70c0807923bcd4f": "Drag to orbit",
++  "1a7b3c715df9e765": "Follow activity",
++  "3ace8ba8b389472d": "Waiting for thread activity…",
++  "909a53cf84c01bb3": "The map will appear when this thread has a recorded run.",
++  "2a4938364ca8e4ce": ["Run ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Simulated replay",
++  "3a5a0c1e6e7019a8": "Recorded run",
++  "0c3b83b773b0e0ca": "Agent map",
++  "f3b493e6861c276b": "Run",
++  "1cd8f835bab931bb": "Plan",
++  "19b5de43dfdebc14": "Tool",
++  "191d679d77d4fa30": "File",
++  "8bcb2174415df170": "Result",
++  "ac281446acbaf885": ["Run ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Run output",
++  "ab7f345343d46446": "Todo list",
++  "239e02315a53e240": "Message",
++  "64db2672e6471a54": "No additional detail in the loaded record.",
++  "85713031c2c61eb8": "Loading full record…",
++  "410595675df3fad6": "Full record unavailable.",
++  "cee46ae7b73c63e1": "Three-dimensional run map. Drag or use arrow keys to rotate.",
++  "e968b80a38a09e77": ["Since ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "Nothing recorded in this thread yet.",
++  "fb8a0e9fa2d3ab45": "You are caught up.",
++  "732f57ffb1cbffe8": "Mark as caught up",
++  "a400c4040bb2a105": "Approval",
++  "f1e1dc74eb233c16": "Plan",
++  "720f25616c25c759": "Catch me up",
++  "8a6100aad96222a6": "Workbench",
++  "92cac16fe1d501cd": "Node label",
++  "fb184d5ab1603ad0": "Reset edits",
++  "0dce9324abeab5ba": [["min"], " to ", ["max"], " · points: ", ["count"]],
++  "8aeb99c86077e3ee": [" · restarts: ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " over steps"],
++  "ab4abecf34df9300": "step",
++  "e2b6fe24740468d6": "Reading the file…",
++  "16b462401513dd1f": "No numeric columns found in this log.",
++  "1d818963497b9c49": "Export SVG",
++  "02a28eee18a546c7": "This thread has no workspace folder to draw from.",
++  "508fd4e05d2bbf18": "Find a source file",
++  "d5422365b22802bf": "Diagrams",
++  "0a12fa2f5120f706": "Claims",
++  "098b9e2f07fce0ea": "Verified",
++  "e29071a021532451": "Contradicted",
++  "3960c60b8c00b206": "Unverified",
++  "a43a8e102b000575": ["Confidence ", ["value"]],
++  "4f932403d45f9863": "Ranked ideas",
++  "623090ac3362ffcf": "Estimate",
++  "5ad8b51da8846e31": ["Expected payoff: ", ["payoff"]],
++  "a3218820ae8e5cd4": "Read and verified",
++  "8065abb23705ed5e": "Not verified",
++  "aed35a2f23f6ec4d": ["Reviewed ", ["commit"], " with uncommitted changes"],
++  "14483bbc88fb7985": ["Reviewed ", ["commit"]],
++  "3cea00906d57234e": "No findings the evidence supports.",
++  "b8a476b047eed214": "High",
++  "1385dbf1d12edecf": "Medium",
++  "864a3c4e018e6a72": "Low",
++  "09ff3edb8ba6a089": "Missing baselines:",
++  "c7c132756263a3ca": "Cheapest check:",
++  "28a95931a187e6b6": "The result did not match the expected shape. Raw result:",
++  "8899697905326c7f": "Research question",
++  "d6a50fa2a1287d73": "What to critique",
++  "ac7a8c4464d6f0f8": "What should be researched? Name the scope and what a good answer decides.",
++  "76d48d16817ce45f": "What should be critiqued? Leave empty to critique the current state of the project.",
++  "ef604ce826a52538": "Could not start the run. Check that the thread's provider is available.",
++  "17a49f61284b72b6": "You can read results, but this connection cannot start runs.",
++  "8b5510c51c36576a": "Start research",
++  "3f0484a432dd369c": "Start critique",
++  "cdd2f205d8f3b9f9": "No research in this thread yet. Results stay here when you reopen it.",
++  "b1adcc1500e6b00b": "No critiques in this thread yet. Results stay here when you reopen it.",
++  "828e9f7f9a47d49a": ["Result saved ", ["time"]],
++  "5563b18884fed7e1": ["child tasks: ", ["count"]],
++  "e3f56802d7667317": "Working. Progress also shows in the thread; you can close this and come back.",
++  "04e34e5a8946923d": "This run ended without a saved result. Its messages are in the thread.",
++  "383a32ce311eaaf0": [["min"], " to ", ["max"], " · steps ", ["from"], " to ", ["to"]],
++  "5880701135d2e0ac": [["name"], " on a shared step axis (runs: ", ["count"], ")"],
++  "4edd412fbd00df52": "This thread has no workspace folder to read runs from.",
++  "f1f5794b0b2e62cf": "Find scalar logs (.csv, .tsv, .jsonl) to compare",
++  "f1a514c4070e3887": "Find run logs",
++  "8d1decc3cb49f950": "No scalar logs match. Try a run folder name.",
++  "140c8750a390bd52": "Pick up to six logs. Metrics with the same name are drawn together on one step axis.",
++  "43ad373615f72285": ["Loaded ", ["loaded"], " of ", ["total"], " logs"],
++  "91c02fa74a38e0b2": [
++    "metrics: ",
++    ["metrics"],
++    " · restarts: ",
++    ["restarts"],
++    " · configs: ",
++    ["configs"],
++    " · checkpoints: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "only the start of this log loaded",
++  "108be5bfa4be07f4": "No numeric series in these logs yet.",
++  "c623c9d4e791bf39": "Deep research",
++  "5e44554e5275a937": "Critic",
++  "34a4cead43e778fb": "Training runs",
++  "ff536c002d8775c2": "Use your usual paste shortcut in the notes field.",
++  "92e2b8d130494704": "Select text in the notes field and use your usual copy shortcut.",
++  "b6dcb2fa48656b5b": "This browser only",
++  "864bc45e0f32e2af": "Jot down a thought or paste something to keep.",
++  "7ce1df46c2c65a2d": "Local storage is unavailable. Copy your notes before closing.",
++  "c28ca8b282ae2b58": "Saved locally",
++  "2a31cc0348bf33f1": "Copy notes",
++  "dd453a0d36748bad": "Could not copy the skill name.",
++  "ddc64ac45bcf6904": ["Copy ", ["skill"]],
++  "56b74515b80d312a": "Search skills",
++  "aae51be36d25446c": "Suggested for this project",
++  "4186b778525d3b19": "Available skills",
++  "71d963d95c199da6": "Scanning for skills…",
++  "c37abb468bc8459c": "No matching skills.",
++  "6f8429f2318d4c4e": "This provider has no available skills here.",
++  "6cc82bde86a2de6c": "Project skills",
++  "76eb6d4a062b92f5": "Scratchpad",
++  "3804365f4e47e7ff": "Select a provider to see its skills.",
++  "0d9623f0f93951c6": "Collapse Workbench",
++  "05fac5d02583f029": "Recent activity",
++  "44b7c08477214aeb": "Request",
++  "ddf1401b513c827d": "View record",
++  "cb3dc639f8c24984": "Latest run",
++  "05cc69253c973f86": "Needs your answer",
++  "e6a26e148e451b3e": "Decision",
++  "a60d1dc88ea7ef30": "Outcome",
++  "9f6c523d5c8281ea": "In progress",
++  "2e16413e536035e5": ["Files changed · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Show ", ["count"], " earlier updates"],
++  "c48a155ed348724a": "Work is underway. No new summary yet.",
++  "f3d3d9890541d54b": ["Showing loaded activity from ", ["time"], "."],
++  "b18e3e588eda37c4": "Approved",
++  "f9a4396a1dff2daf": "No explicit local dependencies were found among these packages.",
++  "1693ab75b92cf0f7": "No job dependencies were found in this workflow.",
++  "83df9ca305dc88d1": ["Nodes: ", ["count"], " · Links: ", ["links"]],
++  "3a604c4f1d65364b": [" · Unconnected: ", ["count"]],
++  "d87f14c8d9a1e099": "Overview",
++  "4fb0df8685b13af1": "Find a node",
++  "19515568dc49eeba": "Dependency diagram. Select a node to see its connections.",
++  "298b6922353f0e4d": ["Connections (", ["count"], ")"],
++  "6428962d6baba201": "No connections in the loaded source.",
++  "931ceeb630e6fe9e": "Depends on",
++  "ece5581296a3067a": "Required by",
++  "7b0dbafae8194d6b": [
++    "Showing ",
++    ["shown"],
++    " of ",
++    ["total"],
++    " nodes. Select a node to explore connections."
++  ],
++  "4f5d268968806cc8": "Drag a node or use the arrow keys to move it.",
++  "7733a0966bb554ca": ["Manifests read: ", ["count"]],
++  "aa31d7b96c666fd6": ["Revision ", ["revision"]],
++  "49ac87cca09b853e": "Some source files were omitted or could only be read in part.",
++  "3bdda8dde2891120": "No readable named packages were found.",
++  "ba902732e8ebe058": "No readable jobs were found in this workflow.",
++  "36f04464a344e4cd": "Only part of this log could be read.",
++  "3bb68d0256671334": "Reading package manifests…",
++  "da0283a264f371af": "Workspace packages",
++  "d51ec44da700aa45": "Finding a connected diagram…",
++  "6b67885706c30ef9": "Find a workflow, package.json, or metrics log",
++  "2ef0267bd5152505": "No supported files match.",
++  "f6709876b351298a": "Close file search",
++  "2d953f6a28ba58e5": "Choose file",
++  "e222b54ff1eae569": "Use automatic source",
++  "3f8be75de62f42e8": ["Matches “", ["word"], "”"],
++  "3821eca83a8bf846": "Project skill",
++  "17633790e9ab99c7": "The provider hasn’t reported context usage yet.",
++  "861d821b6f30ad27": [["used"], " tokens used"],
++  "3fa4196fe691c4be": [["used"], " of ", ["capacity"], " tokens"],
++  "5ae1b29209dddc03": [["tokens"], " tokens left"],
++  "88b58bdec674606b": "Capacity unknown",
++  "5279879db8e6f6ec": ["Auto-compact at ", ["tokens"], " tokens"],
++  "ab10c4cdfe1b9035": "Compacting context…",
++  "212bbcc5aa151dc6": [["name"], " home"],
++  "717cb7cf7af9b7e6": "Customize bar",
++  "b35f3e01cce70c76": "Reset",
++  "869247bb98f5e773": "Open context on desktop",
++  "284bf625b291d509": "Use Black Squadron theme",
++  "f401c404eb513afd": "Couldn’t apply the theme."
+ }
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index f663e46a4..d9e634992 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -21365,7 +21365,6 @@
+   "5d79960ab601b701": "Elegir atajo",
+   "2fbd421139ce3c29": "Atrás",
+   "c4828c33d09ed09c": "Adelante",
+-  "18600b36873c0a35": "Inicio de T3 Code",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -23448,5 +23447,203 @@
+   "66825eec862c9c1c": "Activa solo lo que quieras probar. Puedes desactivar cualquiera de ellas aquí más adelante.",
+   "454bb336dd9f898e": "Volver",
+   "0cba1f5dd57f69fe": "Entendido",
+-  "7fb7ec3e37bcad13": "No se pudo guardar. Inténtalo de nuevo."
++  "7fb7ec3e37bcad13": "No se pudo guardar. Inténtalo de nuevo.",
++  "8c1e9eab4726fd83": "Planes",
++  "b8a0c02f35d8ca60": "Pruebas",
++  "63bca945aaf88c61": "Resultados",
++  "a0f313bfb6c253ec": "Filtrar actividad",
++  "cc61c0e08d01bcfe": "Todas",
++  "d7cf90dce629456e": "Combinar filtros",
++  "3a715cdd915d06c5": "Reproducir",
++  "addc7f3b72bc48c6": "Restablecer vista",
++  "59654829915877a1": [["visible"], " de ", ["total"], " actividades"],
++  "3735799fa7261705": "Inspeccionar llamada",
++  "94d72955a4e79a2e": ["Llamada ", ["index"], " de ", ["count"]],
++  "9d35932925b4737b": "Ejecutar pruebas",
++  "6d680bb6ae870bb0": "Ejecutar compilación",
++  "53944bfd77186378": "Ejecutar comprobaciones",
++  "8a967c800a13bac4": ["Ejecutar ", ["action"]],
++  "05245960ba341f43": "Buscar archivos",
++  "03d06bf1a4d8d0a2": "Buscar en el código",
++  "a2786f9d562e6101": "Aún no hay actividad registrada en esta ejecución.",
++  "6e12efad5db3f872": "Volver a armar",
++  "23e191e35d1d90c0": "Desarmar",
++  "6c73949f088402b7": "Pausar reproducción",
++  "b70c0807923bcd4f": "Arrastra para orbitar",
++  "1a7b3c715df9e765": "Seguir actividad",
++  "3ace8ba8b389472d": "Esperando actividad del hilo…",
++  "909a53cf84c01bb3": "El mapa aparecerá cuando este hilo tenga una ejecución registrada.",
++  "2a4938364ca8e4ce": ["Ejecución ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Reproducción simulada",
++  "3a5a0c1e6e7019a8": "Ejecución registrada",
++  "0c3b83b773b0e0ca": "Mapa de agentes",
++  "f3b493e6861c276b": "Ejecución",
++  "1cd8f835bab931bb": "Plan",
++  "19b5de43dfdebc14": "Herramienta",
++  "191d679d77d4fa30": "Archivo",
++  "8bcb2174415df170": "Resultado",
++  "ac281446acbaf885": ["Ejecución ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Salida de la ejecución",
++  "ab7f345343d46446": "Lista de tareas",
++  "239e02315a53e240": "Mensaje",
++  "64db2672e6471a54": "No hay más detalles en el registro cargado.",
++  "85713031c2c61eb8": "Cargando el registro completo…",
++  "410595675df3fad6": "El registro completo no está disponible.",
++  "cee46ae7b73c63e1": "Mapa tridimensional de la ejecución. Arrastra o usa las flechas para girar.",
++  "e968b80a38a09e77": ["Desde ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "Aún no hay nada registrado en este hilo.",
++  "fb8a0e9fa2d3ab45": "Estás al día.",
++  "732f57ffb1cbffe8": "Marcar como al día",
++  "a400c4040bb2a105": "Aprobación",
++  "f1e1dc74eb233c16": "Plan",
++  "720f25616c25c759": "Ponme al día",
++  "8a6100aad96222a6": "Banco de trabajo",
++  "92cac16fe1d501cd": "Etiqueta del nodo",
++  "fb184d5ab1603ad0": "Restablecer cambios",
++  "0dce9324abeab5ba": [["min"], " a ", ["max"], " · puntos: ", ["count"]],
++  "8aeb99c86077e3ee": [" · reinicios: ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " por paso"],
++  "ab4abecf34df9300": "paso",
++  "e2b6fe24740468d6": "Leyendo el archivo…",
++  "16b462401513dd1f": "No se encontraron columnas numéricas en este registro.",
++  "1d818963497b9c49": "Exportar SVG",
++  "02a28eee18a546c7": "Este hilo no tiene una carpeta de trabajo de la que dibujar.",
++  "508fd4e05d2bbf18": "Buscar un archivo de origen",
++  "d5422365b22802bf": "Diagramas",
++  "0a12fa2f5120f706": "Afirmaciones",
++  "098b9e2f07fce0ea": "Verificada",
++  "e29071a021532451": "Contradicha",
++  "3960c60b8c00b206": "Sin verificar",
++  "a43a8e102b000575": ["Confianza ", ["value"]],
++  "4f932403d45f9863": "Ideas por prioridad",
++  "623090ac3362ffcf": "Estimación",
++  "5ad8b51da8846e31": ["Beneficio esperado: ", ["payoff"]],
++  "a3218820ae8e5cd4": "Leída y verificada",
++  "8065abb23705ed5e": "Sin verificar",
++  "aed35a2f23f6ec4d": ["Revisado ", ["commit"], " con cambios sin confirmar"],
++  "14483bbc88fb7985": ["Revisado ", ["commit"]],
++  "3cea00906d57234e": "No hay hallazgos que la evidencia respalde.",
++  "b8a476b047eed214": "Alta",
++  "1385dbf1d12edecf": "Media",
++  "864a3c4e018e6a72": "Baja",
++  "09ff3edb8ba6a089": "Líneas base que faltan:",
++  "c7c132756263a3ca": "Comprobación más barata:",
++  "28a95931a187e6b6": "El resultado no tiene la forma esperada. Resultado sin procesar:",
++  "8899697905326c7f": "Pregunta de investigación",
++  "d6a50fa2a1287d73": "Qué criticar",
++  "ac7a8c4464d6f0f8": "¿Qué hay que investigar? Indica el alcance y qué decidiría una buena respuesta.",
++  "76d48d16817ce45f": "¿Qué hay que criticar? Déjalo vacío para criticar el estado actual del proyecto.",
++  "ef604ce826a52538": "No se pudo iniciar la ejecución. Comprueba que el proveedor del hilo esté disponible.",
++  "17a49f61284b72b6": "Puedes leer los resultados, pero esta conexión no puede iniciar ejecuciones.",
++  "8b5510c51c36576a": "Iniciar investigación",
++  "3f0484a432dd369c": "Iniciar crítica",
++  "cdd2f205d8f3b9f9": "Aún no hay investigaciones en este hilo. Los resultados se quedan aquí al volver a abrirlo.",
++  "b1adcc1500e6b00b": "Aún no hay críticas en este hilo. Los resultados se quedan aquí al volver a abrirlo.",
++  "828e9f7f9a47d49a": ["Resultado guardado ", ["time"]],
++  "5563b18884fed7e1": ["subtareas: ", ["count"]],
++  "e3f56802d7667317": "En curso. El progreso también aparece en el hilo; puedes cerrar esto y volver más tarde.",
++  "04e34e5a8946923d": "Esta ejecución terminó sin un resultado guardado. Sus mensajes están en el hilo.",
++  "383a32ce311eaaf0": [["min"], " a ", ["max"], " · pasos ", ["from"], " a ", ["to"]],
++  "5880701135d2e0ac": [["name"], " en un eje de pasos compartido (ejecuciones: ", ["count"], ")"],
++  "4edd412fbd00df52": "Este hilo no tiene una carpeta de trabajo de la que leer ejecuciones.",
++  "f1f5794b0b2e62cf": "Busca registros escalares (.csv, .tsv, .jsonl) para comparar",
++  "f1a514c4070e3887": "Buscar registros de ejecución",
++  "8d1decc3cb49f950": "Ningún registro escalar coincide. Prueba con el nombre de una carpeta de ejecución.",
++  "140c8750a390bd52": "Elige hasta seis registros. Las métricas con el mismo nombre se dibujan juntas en un eje de pasos.",
++  "43ad373615f72285": ["Cargados ", ["loaded"], " de ", ["total"], " registros"],
++  "91c02fa74a38e0b2": [
++    "métricas: ",
++    ["metrics"],
++    " · reinicios: ",
++    ["restarts"],
++    " · configuraciones: ",
++    ["configs"],
++    " · checkpoints: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "solo se cargó el principio de este registro",
++  "108be5bfa4be07f4": "Aún no hay series numéricas en estos registros.",
++  "c623c9d4e791bf39": "Investigación a fondo",
++  "5e44554e5275a937": "Crítico",
++  "34a4cead43e778fb": "Ejecuciones de entrenamiento",
++  "ff536c002d8775c2": "Usa tu atajo habitual para pegar en el campo de notas.",
++  "92e2b8d130494704": "Selecciona texto en el campo de notas y usa tu atajo habitual para copiar.",
++  "b6dcb2fa48656b5b": "Solo en este navegador",
++  "864bc45e0f32e2af": "Anota una idea o pega algo que quieras guardar.",
++  "7ce1df46c2c65a2d": "El almacenamiento local no está disponible. Copia tus notas antes de cerrar.",
++  "c28ca8b282ae2b58": "Guardado localmente",
++  "2a31cc0348bf33f1": "Copiar notas",
++  "dd453a0d36748bad": "No se pudo copiar el nombre de la habilidad.",
++  "ddc64ac45bcf6904": ["Copiar ", ["skill"]],
++  "56b74515b80d312a": "Buscar habilidades",
++  "aae51be36d25446c": "Sugeridas para este proyecto",
++  "4186b778525d3b19": "Habilidades disponibles",
++  "71d963d95c199da6": "Buscando habilidades…",
++  "c37abb468bc8459c": "No hay habilidades que coincidan.",
++  "6f8429f2318d4c4e": "Este proveedor no tiene habilidades disponibles aquí.",
++  "6cc82bde86a2de6c": "Habilidades del proyecto",
++  "76eb6d4a062b92f5": "Bloc de notas",
++  "3804365f4e47e7ff": "Selecciona un proveedor para ver sus habilidades.",
++  "0d9623f0f93951c6": "Contraer el espacio de trabajo",
++  "05fac5d02583f029": "Actividad reciente",
++  "44b7c08477214aeb": "Solicitud",
++  "ddf1401b513c827d": "Ver registro",
++  "cb3dc639f8c24984": "Última ejecución",
++  "05cc69253c973f86": "Requiere tu respuesta",
++  "e6a26e148e451b3e": "Decisión",
++  "a60d1dc88ea7ef30": "Resultado",
++  "9f6c523d5c8281ea": "En curso",
++  "2e16413e536035e5": ["Archivos modificados · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Mostrar ", ["count"], " actualizaciones anteriores"],
++  "c48a155ed348724a": "El trabajo está en curso. Aún no hay un resumen nuevo.",
++  "f3d3d9890541d54b": ["Se muestra la actividad cargada desde ", ["time"], "."],
++  "b18e3e588eda37c4": "Aprobado",
++  "f9a4396a1dff2daf": "No se encontraron dependencias locales explícitas entre estos paquetes.",
++  "1693ab75b92cf0f7": "No se encontraron dependencias entre los jobs de este flujo de trabajo.",
++  "83df9ca305dc88d1": ["Nodos: ", ["count"], " · Enlaces: ", ["links"]],
++  "3a604c4f1d65364b": [" · Sin conexión: ", ["count"]],
++  "d87f14c8d9a1e099": "Vista general",
++  "4fb0df8685b13af1": "Buscar un nodo",
++  "19515568dc49eeba": "Diagrama de dependencias. Selecciona un nodo para ver sus conexiones.",
++  "298b6922353f0e4d": ["Conexiones (", ["count"], ")"],
++  "6428962d6baba201": "No hay conexiones en la fuente cargada.",
++  "931ceeb630e6fe9e": "Depende de",
++  "ece5581296a3067a": "Requerido por",
++  "7b0dbafae8194d6b": [
++    "Se muestran ",
++    ["shown"],
++    " de ",
++    ["total"],
++    " nodos. Selecciona un nodo para explorar sus conexiones."
++  ],
++  "4f5d268968806cc8": "Arrastra un nodo o usa las teclas de flecha para moverlo.",
++  "7733a0966bb554ca": ["Manifiestos leídos: ", ["count"]],
++  "aa31d7b96c666fd6": ["Revisión ", ["revision"]],
++  "49ac87cca09b853e": "Algunos archivos fuente se omitieron o solo se pudieron leer parcialmente.",
++  "3bdda8dde2891120": "No se encontraron paquetes legibles con nombre.",
++  "ba902732e8ebe058": "No se encontraron jobs legibles en este flujo de trabajo.",
++  "36f04464a344e4cd": "Solo se pudo leer parte de este registro.",
++  "3bb68d0256671334": "Leyendo los manifiestos de paquetes…",
++  "da0283a264f371af": "Paquetes del espacio de trabajo",
++  "d51ec44da700aa45": "Buscando un diagrama con conexiones…",
++  "6b67885706c30ef9": "Busca un flujo de trabajo, un package.json o un registro de métricas",
++  "2ef0267bd5152505": "No hay archivos compatibles que coincidan.",
++  "f6709876b351298a": "Cerrar la búsqueda de archivos",
++  "2d953f6a28ba58e5": "Elegir archivo",
++  "e222b54ff1eae569": "Seleccionar la fuente automáticamente",
++  "3f8be75de62f42e8": ["Coincide con «", ["word"], "»"],
++  "3821eca83a8bf846": "Habilidad del proyecto",
++  "17633790e9ab99c7": "El proveedor aún no ha informado del uso del contexto.",
++  "861d821b6f30ad27": [["used"], " tokens usados"],
++  "3fa4196fe691c4be": [["used"], " de ", ["capacity"], " tokens"],
++  "5ae1b29209dddc03": [["tokens"], " tokens restantes"],
++  "88b58bdec674606b": "Capacidad desconocida",
++  "5279879db8e6f6ec": ["Compactar automáticamente al llegar a ", ["tokens"], " tokens"],
++  "ab10c4cdfe1b9035": "Compactando el contexto…",
++  "212bbcc5aa151dc6": ["Inicio de ", ["name"]],
++  "717cb7cf7af9b7e6": "Personalizar barra",
++  "b35f3e01cce70c76": "Restablecer",
++  "869247bb98f5e773": "Abrir el contexto en el escritorio",
++  "284bf625b291d509": "Usar el tema Black Squadron",
++  "f401c404eb513afd": "No se pudo aplicar el tema."
+ }
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index 894185047..0301f8baa 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -21486,7 +21486,6 @@
+   "5d79960ab601b701": "Choisir un raccourci",
+   "2fbd421139ce3c29": "Revenir en arrière",
+   "c4828c33d09ed09c": "Avancer",
+-  "18600b36873c0a35": "Accueil T3 Code",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -23556,5 +23555,203 @@
+   "66825eec862c9c1c": "N’activez que ce que vous voulez essayer. Vous pourrez les désactiver ici plus tard.",
+   "454bb336dd9f898e": "Retour",
+   "0cba1f5dd57f69fe": "J’ai compris",
+-  "7fb7ec3e37bcad13": "Impossible d’enregistrer. Réessayez."
++  "7fb7ec3e37bcad13": "Impossible d’enregistrer. Réessayez.",
++  "8c1e9eab4726fd83": "Plans",
++  "b8a0c02f35d8ca60": "Tests",
++  "63bca945aaf88c61": "Résultats",
++  "a0f313bfb6c253ec": "Filtrer l’activité",
++  "cc61c0e08d01bcfe": "Tout",
++  "d7cf90dce629456e": "Combiner les filtres",
++  "3a715cdd915d06c5": "Rejouer",
++  "addc7f3b72bc48c6": "Réinitialiser la vue",
++  "59654829915877a1": [["visible"], " sur ", ["total"], " activités"],
++  "3735799fa7261705": "Examiner l’appel",
++  "94d72955a4e79a2e": ["Appel ", ["index"], " sur ", ["count"]],
++  "9d35932925b4737b": "Lancer les tests",
++  "6d680bb6ae870bb0": "Lancer la compilation",
++  "53944bfd77186378": "Lancer les vérifications",
++  "8a967c800a13bac4": ["Exécuter ", ["action"]],
++  "05245960ba341f43": "Rechercher des fichiers",
++  "03d06bf1a4d8d0a2": "Rechercher dans le code",
++  "a2786f9d562e6101": "Aucune activité enregistrée pour cette exécution pour l'instant.",
++  "6e12efad5db3f872": "Réassembler",
++  "23e191e35d1d90c0": "Démonter",
++  "6c73949f088402b7": "Mettre la lecture en pause",
++  "b70c0807923bcd4f": "Faites glisser pour faire pivoter",
++  "1a7b3c715df9e765": "Suivre l'activité",
++  "3ace8ba8b389472d": "En attente d'activité dans le fil…",
++  "909a53cf84c01bb3": "La carte apparaîtra lorsque ce fil aura une exécution enregistrée.",
++  "2a4938364ca8e4ce": ["Exécution ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Relecture simulée",
++  "3a5a0c1e6e7019a8": "Exécution enregistrée",
++  "0c3b83b773b0e0ca": "Carte des agents",
++  "f3b493e6861c276b": "Exécution",
++  "1cd8f835bab931bb": "Plan",
++  "19b5de43dfdebc14": "Outil",
++  "191d679d77d4fa30": "Fichier",
++  "8bcb2174415df170": "Résultat",
++  "ac281446acbaf885": ["Exécution ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Sortie de l’exécution",
++  "ab7f345343d46446": "Liste de tâches",
++  "239e02315a53e240": "Message",
++  "64db2672e6471a54": "Aucun détail supplémentaire dans l'enregistrement chargé.",
++  "85713031c2c61eb8": "Chargement de l’enregistrement complet…",
++  "410595675df3fad6": "Enregistrement complet indisponible.",
++  "cee46ae7b73c63e1": "Carte d'exécution tridimensionnelle. Faites glisser ou utilisez les flèches pour pivoter.",
++  "e968b80a38a09e77": ["Depuis ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "Rien n’a encore été enregistré dans ce fil.",
++  "fb8a0e9fa2d3ab45": "Vous êtes à jour.",
++  "732f57ffb1cbffe8": "Marquer comme à jour",
++  "a400c4040bb2a105": "Approbation",
++  "f1e1dc74eb233c16": "Plan",
++  "720f25616c25c759": "Mettez-moi à jour",
++  "8a6100aad96222a6": "Établi",
++  "92cac16fe1d501cd": "Libellé du nœud",
++  "fb184d5ab1603ad0": "Réinitialiser les modifications",
++  "0dce9324abeab5ba": [["min"], " à ", ["max"], " · points : ", ["count"]],
++  "8aeb99c86077e3ee": [" · redémarrages : ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " par étape"],
++  "ab4abecf34df9300": "étape",
++  "e2b6fe24740468d6": "Lecture du fichier…",
++  "16b462401513dd1f": "Aucune colonne numérique trouvée dans ce journal.",
++  "1d818963497b9c49": "Exporter en SVG",
++  "02a28eee18a546c7": "Ce fil n’a pas de dossier de travail à partir duquel dessiner.",
++  "508fd4e05d2bbf18": "Rechercher un fichier source",
++  "d5422365b22802bf": "Diagrammes",
++  "0a12fa2f5120f706": "Affirmations",
++  "098b9e2f07fce0ea": "Vérifiée",
++  "e29071a021532451": "Contredite",
++  "3960c60b8c00b206": "Non vérifiée",
++  "a43a8e102b000575": ["Confiance ", ["value"]],
++  "4f932403d45f9863": "Idées classées",
++  "623090ac3362ffcf": "Estimation",
++  "5ad8b51da8846e31": ["Gain attendu : ", ["payoff"]],
++  "a3218820ae8e5cd4": "Lue et vérifiée",
++  "8065abb23705ed5e": "Non vérifiée",
++  "aed35a2f23f6ec4d": ["Révision ", ["commit"], " examinée, avec des modifications non validées"],
++  "14483bbc88fb7985": ["Révision ", ["commit"], " examinée"],
++  "3cea00906d57234e": "Aucun constat étayé par les éléments.",
++  "b8a476b047eed214": "Élevée",
++  "1385dbf1d12edecf": "Moyenne",
++  "864a3c4e018e6a72": "Faible",
++  "09ff3edb8ba6a089": "Références manquantes :",
++  "c7c132756263a3ca": "Vérification la moins coûteuse :",
++  "28a95931a187e6b6": "Le résultat n’a pas la forme attendue. Résultat brut :",
++  "8899697905326c7f": "Question de recherche",
++  "d6a50fa2a1287d73": "Ce qu’il faut critiquer",
++  "ac7a8c4464d6f0f8": "Que faut-il rechercher ? Précisez le périmètre et ce qu’une bonne réponse permettrait de décider.",
++  "76d48d16817ce45f": "Que faut-il critiquer ? Laissez vide pour critiquer l’état actuel du projet.",
++  "ef604ce826a52538": "Impossible de lancer l’exécution. Vérifiez que le fournisseur du fil est disponible.",
++  "17a49f61284b72b6": "Vous pouvez lire les résultats, mais cette connexion ne peut pas lancer d’exécutions.",
++  "8b5510c51c36576a": "Lancer la recherche",
++  "3f0484a432dd369c": "Lancer la critique",
++  "cdd2f205d8f3b9f9": "Aucune recherche dans ce fil pour l’instant. Les résultats restent ici quand vous le rouvrez.",
++  "b1adcc1500e6b00b": "Aucune critique dans ce fil pour l’instant. Les résultats restent ici quand vous le rouvrez.",
++  "828e9f7f9a47d49a": ["Résultat enregistré ", ["time"]],
++  "5563b18884fed7e1": ["sous-tâches : ", ["count"]],
++  "e3f56802d7667317": "En cours. La progression apparaît aussi dans le fil ; vous pouvez fermer ceci et revenir plus tard.",
++  "04e34e5a8946923d": "Cette exécution s’est terminée sans résultat enregistré. Ses messages sont dans le fil.",
++  "383a32ce311eaaf0": [["min"], " à ", ["max"], " · étapes ", ["from"], " à ", ["to"]],
++  "5880701135d2e0ac": [["name"], " sur un axe d’étapes commun (exécutions : ", ["count"], ")"],
++  "4edd412fbd00df52": "Ce fil n’a pas de dossier de travail où lire des exécutions.",
++  "f1f5794b0b2e62cf": "Rechercher des journaux scalaires (.csv, .tsv, .jsonl) à comparer",
++  "f1a514c4070e3887": "Rechercher des journaux d’exécution",
++  "8d1decc3cb49f950": "Aucun journal scalaire ne correspond. Essayez le nom d’un dossier d’exécution.",
++  "140c8750a390bd52": "Choisissez jusqu’à six journaux. Les métriques de même nom sont tracées ensemble sur un axe d’étapes.",
++  "43ad373615f72285": ["Journaux chargés : ", ["loaded"], " sur ", ["total"]],
++  "91c02fa74a38e0b2": [
++    "métriques : ",
++    ["metrics"],
++    " · redémarrages : ",
++    ["restarts"],
++    " · configurations : ",
++    ["configs"],
++    " · points de contrôle : ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "seul le début de ce journal a été chargé",
++  "108be5bfa4be07f4": "Aucune série numérique dans ces journaux pour l’instant.",
++  "c623c9d4e791bf39": "Recherche approfondie",
++  "5e44554e5275a937": "Critique",
++  "34a4cead43e778fb": "Entraînements",
++  "ff536c002d8775c2": "Utilisez votre raccourci habituel pour coller dans le champ de notes.",
++  "92e2b8d130494704": "Sélectionnez du texte dans le champ de notes et utilisez votre raccourci habituel pour le copier.",
++  "b6dcb2fa48656b5b": "Ce navigateur uniquement",
++  "864bc45e0f32e2af": "Notez une idée ou collez du texte à conserver.",
++  "7ce1df46c2c65a2d": "Le stockage local est indisponible. Copiez vos notes avant de fermer.",
++  "c28ca8b282ae2b58": "Enregistré localement",
++  "2a31cc0348bf33f1": "Copier les notes",
++  "dd453a0d36748bad": "Impossible de copier le nom de la compétence.",
++  "ddc64ac45bcf6904": ["Copier ", ["skill"]],
++  "56b74515b80d312a": "Rechercher des compétences",
++  "aae51be36d25446c": "Suggérées pour ce projet",
++  "4186b778525d3b19": "Compétences disponibles",
++  "71d963d95c199da6": "Recherche de compétences…",
++  "c37abb468bc8459c": "Aucune compétence correspondante.",
++  "6f8429f2318d4c4e": "Ce fournisseur n’a aucune compétence disponible ici.",
++  "6cc82bde86a2de6c": "Compétences du projet",
++  "76eb6d4a062b92f5": "Bloc-notes",
++  "3804365f4e47e7ff": "Sélectionnez un fournisseur pour voir ses compétences.",
++  "0d9623f0f93951c6": "Réduire l’espace de travail",
++  "05fac5d02583f029": "Activité récente",
++  "44b7c08477214aeb": "Demande",
++  "ddf1401b513c827d": "Voir l’entrée",
++  "cb3dc639f8c24984": "Dernière exécution",
++  "05cc69253c973f86": "Votre réponse est attendue",
++  "e6a26e148e451b3e": "Décision",
++  "a60d1dc88ea7ef30": "Résultat",
++  "9f6c523d5c8281ea": "En cours",
++  "2e16413e536035e5": ["Fichiers modifiés · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Afficher ", ["count"], " mises à jour précédentes"],
++  "c48a155ed348724a": "Le travail est en cours. Aucun nouveau résumé pour le moment.",
++  "f3d3d9890541d54b": ["Affichage de l’activité chargée depuis ", ["time"], "."],
++  "b18e3e588eda37c4": "Approuvé",
++  "f9a4396a1dff2daf": "Aucune dépendance locale explicite n’a été trouvée entre ces paquets.",
++  "1693ab75b92cf0f7": "Aucune dépendance entre les tâches n’a été trouvée dans ce workflow.",
++  "83df9ca305dc88d1": ["Nœuds : ", ["count"], " · Liens : ", ["links"]],
++  "3a604c4f1d65364b": [" · Sans connexion : ", ["count"]],
++  "d87f14c8d9a1e099": "Vue d’ensemble",
++  "4fb0df8685b13af1": "Rechercher un nœud",
++  "19515568dc49eeba": "Diagramme des dépendances. Sélectionnez un nœud pour voir ses connexions.",
++  "298b6922353f0e4d": ["Connexions (", ["count"], ")"],
++  "6428962d6baba201": "Aucune connexion dans la source chargée.",
++  "931ceeb630e6fe9e": "Dépend de",
++  "ece5581296a3067a": "Requis par",
++  "7b0dbafae8194d6b": [
++    "Affichage de ",
++    ["shown"],
++    " nœuds sur ",
++    ["total"],
++    ". Sélectionnez un nœud pour explorer ses connexions."
++  ],
++  "4f5d268968806cc8": "Faites glisser un nœud ou utilisez les touches fléchées pour le déplacer.",
++  "7733a0966bb554ca": ["Manifestes lus : ", ["count"]],
++  "aa31d7b96c666fd6": ["Révision ", ["revision"]],
++  "49ac87cca09b853e": "Certains fichiers sources ont été ignorés ou n’ont pu être lus qu’en partie.",
++  "3bdda8dde2891120": "Aucun paquet nommé et lisible n’a été trouvé.",
++  "ba902732e8ebe058": "Aucune tâche lisible n’a été trouvée dans ce workflow.",
++  "36f04464a344e4cd": "Seule une partie de ce journal a pu être lue.",
++  "3bb68d0256671334": "Lecture des manifestes de paquets…",
++  "da0283a264f371af": "Paquets de l’espace de travail",
++  "d51ec44da700aa45": "Recherche d’un diagramme avec des connexions…",
++  "6b67885706c30ef9": "Rechercher un workflow, un package.json ou un journal de métriques",
++  "2ef0267bd5152505": "Aucun fichier pris en charge ne correspond à la recherche.",
++  "f6709876b351298a": "Fermer la recherche de fichiers",
++  "2d953f6a28ba58e5": "Choisir un fichier",
++  "e222b54ff1eae569": "Sélectionner la source automatiquement",
++  "3f8be75de62f42e8": ["Correspond à « ", ["word"], " »"],
++  "3821eca83a8bf846": "Compétence du projet",
++  "17633790e9ab99c7": "Le fournisseur n’a pas encore indiqué l’utilisation du contexte.",
++  "861d821b6f30ad27": [["used"], " tokens utilisés"],
++  "3fa4196fe691c4be": [["used"], " sur ", ["capacity"], " tokens"],
++  "5ae1b29209dddc03": [["tokens"], " tokens restants"],
++  "88b58bdec674606b": "Capacité inconnue",
++  "5279879db8e6f6ec": ["Compacter automatiquement à ", ["tokens"], " tokens"],
++  "ab10c4cdfe1b9035": "Compactage du contexte…",
++  "212bbcc5aa151dc6": ["Accueil de ", ["name"]],
++  "717cb7cf7af9b7e6": "Personnaliser la barre",
++  "b35f3e01cce70c76": "Réinitialiser",
++  "869247bb98f5e773": "Ouvrir le contexte sur ordinateur",
++  "284bf625b291d509": "Utiliser le thème Black Squadron",
++  "f401c404eb513afd": "Impossible d’appliquer le thème."
+ }
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index af8d39801..b61a0619c 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -20472,7 +20472,6 @@
+   "5d79960ab601b701": "ショートカットを選択",
+   "2fbd421139ce3c29": "戻る",
+   "c4828c33d09ed09c": "進む",
+-  "18600b36873c0a35": "T3 Code ホーム",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -22406,5 +22405,203 @@
+   "66825eec862c9c1c": "試したい機能だけをオンにしてください。後からここでいつでもオフにできます。",
+   "454bb336dd9f898e": "戻る",
+   "0cba1f5dd57f69fe": "理解しました",
+-  "7fb7ec3e37bcad13": "保存できませんでした。もう一度お試しください。"
++  "7fb7ec3e37bcad13": "保存できませんでした。もう一度お試しください。",
++  "8c1e9eab4726fd83": "計画",
++  "b8a0c02f35d8ca60": "テスト",
++  "63bca945aaf88c61": "結果",
++  "a0f313bfb6c253ec": "アクティビティを絞り込む",
++  "cc61c0e08d01bcfe": "すべて",
++  "d7cf90dce629456e": "フィルターを組み合わせる",
++  "3a715cdd915d06c5": "再生",
++  "addc7f3b72bc48c6": "表示をリセット",
++  "59654829915877a1": [["visible"], " 件を表示（全 ", ["total"], " 件）"],
++  "3735799fa7261705": "呼び出しの詳細を確認",
++  "94d72955a4e79a2e": ["呼び出し ", ["index"], "（全 ", ["count"], " 件）"],
++  "9d35932925b4737b": "テストを実行",
++  "6d680bb6ae870bb0": "ビルドを実行",
++  "53944bfd77186378": "チェックを実行",
++  "8a967c800a13bac4": [["action"], " を実行"],
++  "05245960ba341f43": "ファイルを探す",
++  "03d06bf1a4d8d0a2": "コードを検索",
++  "a2786f9d562e6101": "この実行にはまだ記録されたアクティビティがありません。",
++  "6e12efad5db3f872": "組み立て直す",
++  "23e191e35d1d90c0": "分解する",
++  "6c73949f088402b7": "再生を一時停止",
++  "b70c0807923bcd4f": "ドラッグして回転",
++  "1a7b3c715df9e765": "アクティビティに追従",
++  "3ace8ba8b389472d": "スレッドのアクティビティを待っています…",
++  "909a53cf84c01bb3": "このスレッドに記録された実行が生じると、マップが表示されます。",
++  "2a4938364ca8e4ce": ["実行 ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "シミュレーション再生",
++  "3a5a0c1e6e7019a8": "記録された実行",
++  "0c3b83b773b0e0ca": "エージェントマップ",
++  "f3b493e6861c276b": "実行",
++  "1cd8f835bab931bb": "計画",
++  "19b5de43dfdebc14": "ツール",
++  "191d679d77d4fa30": "ファイル",
++  "8bcb2174415df170": "結果",
++  "ac281446acbaf885": ["実行 ", ["ordinal"]],
++  "9ae1c0a943d4be67": "実行の出力",
++  "ab7f345343d46446": "ToDo リスト",
++  "239e02315a53e240": "メッセージ",
++  "64db2672e6471a54": "読み込まれた記録に追加の詳細はありません。",
++  "85713031c2c61eb8": "完全な記録を読み込み中…",
++  "410595675df3fad6": "完全な記録を利用できません。",
++  "cee46ae7b73c63e1": "実行の3Dマップ。ドラッグするか矢印キーで回転します。",
++  "e968b80a38a09e77": [["time"], " 以降"],
++  "8e0a0bf6d6c7d8e7": "このスレッドにはまだ記録がありません。",
++  "fb8a0e9fa2d3ab45": "すべて確認済みです。",
++  "732f57ffb1cbffe8": "確認済みにする",
++  "a400c4040bb2a105": "承認",
++  "f1e1dc74eb233c16": "計画",
++  "720f25616c25c759": "これまでの流れ",
++  "8a6100aad96222a6": "ワークベンチ",
++  "92cac16fe1d501cd": "ノードのラベル",
++  "fb184d5ab1603ad0": "編集をリセット",
++  "0dce9324abeab5ba": [["min"], " 〜 ", ["max"], " · ポイント：", ["count"]],
++  "8aeb99c86077e3ee": [" · 再開：", ["count"]],
++  "a6965af40ff24ee8": ["ステップごとの ", ["name"]],
++  "ab4abecf34df9300": "ステップ",
++  "e2b6fe24740468d6": "ファイルを読み込み中…",
++  "16b462401513dd1f": "このログに数値の列が見つかりません。",
++  "1d818963497b9c49": "SVG を書き出す",
++  "02a28eee18a546c7": "このスレッドには図の元になるワークスペースフォルダーがありません。",
++  "508fd4e05d2bbf18": "ソースファイルを検索",
++  "d5422365b22802bf": "図",
++  "0a12fa2f5120f706": "主張",
++  "098b9e2f07fce0ea": "検証済み",
++  "e29071a021532451": "矛盾あり",
++  "3960c60b8c00b206": "未検証",
++  "a43a8e102b000575": ["確信度 ", ["value"]],
++  "4f932403d45f9863": "順位付きのアイデア",
++  "623090ac3362ffcf": "推定",
++  "5ad8b51da8846e31": ["期待される効果：", ["payoff"]],
++  "a3218820ae8e5cd4": "読んで検証済み",
++  "8065abb23705ed5e": "未検証",
++  "aed35a2f23f6ec4d": [["commit"], " をレビュー（未コミットの変更あり）"],
++  "14483bbc88fb7985": [["commit"], " をレビュー"],
++  "3cea00906d57234e": "根拠で裏付けられる指摘はありません。",
++  "b8a476b047eed214": "高",
++  "1385dbf1d12edecf": "中",
++  "864a3c4e018e6a72": "低",
++  "09ff3edb8ba6a089": "不足している比較基準：",
++  "c7c132756263a3ca": "最も手軽な確認方法：",
++  "28a95931a187e6b6": "結果が想定した形式ではありません。生の結果：",
++  "8899697905326c7f": "調査する問い",
++  "d6a50fa2a1287d73": "批評する対象",
++  "ac7a8c4464d6f0f8": "何を調べますか？範囲と、良い答えで何が決まるかを書いてください。",
++  "76d48d16817ce45f": "何を批評しますか？空欄にするとプロジェクトの現状を批評します。",
++  "ef604ce826a52538": "実行を開始できませんでした。スレッドのプロバイダーが利用可能か確認してください。",
++  "17a49f61284b72b6": "結果は読めますが、この接続では実行を開始できません。",
++  "8b5510c51c36576a": "調査を開始",
++  "3f0484a432dd369c": "批評を開始",
++  "cdd2f205d8f3b9f9": "このスレッドにはまだ調査がありません。結果は再度開いたときもここに残ります。",
++  "b1adcc1500e6b00b": "このスレッドにはまだ批評がありません。結果は再度開いたときもここに残ります。",
++  "828e9f7f9a47d49a": ["結果を保存 ", ["time"]],
++  "5563b18884fed7e1": ["子タスク：", ["count"]],
++  "e3f56802d7667317": "処理中です。進行状況はスレッドにも表示されます。閉じて後で戻ってきても大丈夫です。",
++  "04e34e5a8946923d": "この実行は結果を保存せずに終了しました。メッセージはスレッドにあります。",
++  "383a32ce311eaaf0": [["min"], " 〜 ", ["max"], " · ステップ ", ["from"], " 〜 ", ["to"]],
++  "5880701135d2e0ac": ["共通のステップ軸上の ", ["name"], "（実行：", ["count"], "）"],
++  "4edd412fbd00df52": "このスレッドには実行を読み込むワークスペースフォルダーがありません。",
++  "f1f5794b0b2e62cf": "比較するスカラーログ（.csv、.tsv、.jsonl）を検索",
++  "f1a514c4070e3887": "実行ログを検索",
++  "8d1decc3cb49f950": "一致するスカラーログがありません。実行フォルダー名で試してください。",
++  "140c8750a390bd52": "ログを最大6件選べます。同じ名前のメトリクスは1つのステップ軸にまとめて描画されます。",
++  "43ad373615f72285": [["total"], " 件中 ", ["loaded"], " 件のログを読み込み済み"],
++  "91c02fa74a38e0b2": [
++    "メトリクス：",
++    ["metrics"],
++    " · 再開：",
++    ["restarts"],
++    " · 設定：",
++    ["configs"],
++    " · チェックポイント：",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "このログは先頭部分のみ読み込まれました",
++  "108be5bfa4be07f4": "これらのログにはまだ数値の系列がありません。",
++  "c623c9d4e791bf39": "詳細調査",
++  "5e44554e5275a937": "批評",
++  "34a4cead43e778fb": "学習の実行",
++  "ff536c002d8775c2": "メモ欄でいつもの貼り付けショートカットを使ってください。",
++  "92e2b8d130494704": "メモ欄でテキストを選択し、いつものコピーショートカットを使ってください。",
++  "b6dcb2fa48656b5b": "このブラウザーのみ",
++  "864bc45e0f32e2af": "思いついたことを書いたり、残したい内容を貼り付けたりできます。",
++  "7ce1df46c2c65a2d": "ローカルストレージを利用できません。閉じる前にメモをコピーしてください。",
++  "c28ca8b282ae2b58": "ローカルに保存済み",
++  "2a31cc0348bf33f1": "メモをコピー",
++  "dd453a0d36748bad": "スキル名をコピーできませんでした。",
++  "ddc64ac45bcf6904": [["skill"], "をコピー"],
++  "56b74515b80d312a": "スキルを検索",
++  "aae51be36d25446c": "このプロジェクトへのおすすめ",
++  "4186b778525d3b19": "利用可能なスキル",
++  "71d963d95c199da6": "スキルを検索中…",
++  "c37abb468bc8459c": "一致するスキルはありません。",
++  "6f8429f2318d4c4e": "このプロバイダーで利用可能なスキルはありません。",
++  "6cc82bde86a2de6c": "プロジェクトのスキル",
++  "76eb6d4a062b92f5": "メモ帳",
++  "3804365f4e47e7ff": "プロバイダーを選ぶと、そのスキルを確認できます。",
++  "0d9623f0f93951c6": "ワークベンチを閉じる",
++  "05fac5d02583f029": "最近のアクティビティ",
++  "44b7c08477214aeb": "リクエスト",
++  "ddf1401b513c827d": "記録を見る",
++  "cb3dc639f8c24984": "最新の実行",
++  "05cc69253c973f86": "回答が必要",
++  "e6a26e148e451b3e": "判断",
++  "a60d1dc88ea7ef30": "結果",
++  "9f6c523d5c8281ea": "進行中",
++  "2e16413e536035e5": ["変更されたファイル · ", ["count"]],
++  "5d80ee8f15dd2a26": ["以前の更新を ", ["count"], " 件表示"],
++  "c48a155ed348724a": "作業中です。新しい要約はまだありません。",
++  "f3d3d9890541d54b": ["読み込んだアクティビティを表示中（", ["time"], " 以降）。"],
++  "b18e3e588eda37c4": "承認済み",
++  "f9a4396a1dff2daf": "これらのパッケージ間に明示的なローカル依存関係は見つかりませんでした。",
++  "1693ab75b92cf0f7": "このワークフロー内にジョブの依存関係は見つかりませんでした。",
++  "83df9ca305dc88d1": ["ノード: ", ["count"], " · リンク: ", ["links"]],
++  "3a604c4f1d65364b": [" · 未接続: ", ["count"]],
++  "d87f14c8d9a1e099": "概要",
++  "4fb0df8685b13af1": "ノードを探す",
++  "19515568dc49eeba": "依存関係の図です。ノードを選択すると接続が表示されます。",
++  "298b6922353f0e4d": ["接続（", ["count"], " 件）"],
++  "6428962d6baba201": "読み込んだソースに接続はありません。",
++  "931ceeb630e6fe9e": "依存先",
++  "ece5581296a3067a": "依存元",
++  "7b0dbafae8194d6b": [
++    "表示中: ",
++    ["shown"],
++    " / ",
++    ["total"],
++    " ノード。ノードを選択すると接続を確認できます。"
++  ],
++  "4f5d268968806cc8": "ノードはドラッグするか、矢印キーで移動できます。",
++  "7733a0966bb554ca": ["読み込んだマニフェスト数: ", ["count"]],
++  "aa31d7b96c666fd6": ["リビジョン ", ["revision"]],
++  "49ac87cca09b853e": "一部のソースファイルは省略されたか、部分的にしか読み込めませんでした。",
++  "3bdda8dde2891120": "名前が付いた読み取り可能なパッケージが見つかりませんでした。",
++  "ba902732e8ebe058": "このワークフローに読み取り可能なジョブが見つかりませんでした。",
++  "36f04464a344e4cd": "このログは一部しか読み込めませんでした。",
++  "3bb68d0256671334": "パッケージのマニフェストを読み込み中…",
++  "da0283a264f371af": "ワークスペースのパッケージ",
++  "d51ec44da700aa45": "接続を含む図を検索中…",
++  "6b67885706c30ef9": "ワークフロー、package.json、メトリクスログを探す",
++  "2ef0267bd5152505": "条件に一致する対応ファイルがありません。",
++  "f6709876b351298a": "ファイル検索を閉じる",
++  "2d953f6a28ba58e5": "ファイルを選択",
++  "e222b54ff1eae569": "ソースを自動選択",
++  "3f8be75de62f42e8": ["「", ["word"], "」に一致"],
++  "3821eca83a8bf846": "プロジェクトのスキル",
++  "17633790e9ab99c7": "プロバイダーからコンテキスト使用量がまだ報告されていません。",
++  "861d821b6f30ad27": [["used"], " トークン使用済み"],
++  "3fa4196fe691c4be": [["used"], " / ", ["capacity"], " トークン"],
++  "5ae1b29209dddc03": [["tokens"], " トークン残り"],
++  "88b58bdec674606b": "容量不明",
++  "5279879db8e6f6ec": ["自動圧縮のしきい値: ", ["tokens"], " トークン"],
++  "ab10c4cdfe1b9035": "コンテキストを圧縮中…",
++  "212bbcc5aa151dc6": [["name"], " ホーム"],
++  "717cb7cf7af9b7e6": "バーをカスタマイズ",
++  "b35f3e01cce70c76": "リセット",
++  "869247bb98f5e773": "デスクトップでコンテキストを開く",
++  "284bf625b291d509": "Black Squadron テーマを使う",
++  "f401c404eb513afd": "テーマを適用できませんでした。"
+ }
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index 943210b70..d903fb9ae 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -20310,7 +20310,6 @@
+   "5d79960ab601b701": "단축키 선택",
+   "2fbd421139ce3c29": "뒤로",
+   "c4828c33d09ed09c": "앞으로",
+-  "18600b36873c0a35": "T3 Code 홈",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -22233,5 +22232,203 @@
+   "66825eec862c9c1c": "사용해 보고 싶은 기능만 켜세요. 나중에 여기서 언제든 끌 수 있습니다.",
+   "454bb336dd9f898e": "돌아가기",
+   "0cba1f5dd57f69fe": "이해했습니다",
+-  "7fb7ec3e37bcad13": "저장하지 못했습니다. 다시 시도하세요."
++  "7fb7ec3e37bcad13": "저장하지 못했습니다. 다시 시도하세요.",
++  "8c1e9eab4726fd83": "계획",
++  "b8a0c02f35d8ca60": "테스트",
++  "63bca945aaf88c61": "결과",
++  "a0f313bfb6c253ec": "활동 필터링",
++  "cc61c0e08d01bcfe": "전체",
++  "d7cf90dce629456e": "필터 결합",
++  "3a715cdd915d06c5": "재생",
++  "addc7f3b72bc48c6": "보기 초기화",
++  "59654829915877a1": [["visible"], "개 활동 표시(전체 ", ["total"], "개)"],
++  "3735799fa7261705": "호출 세부 정보 보기",
++  "94d72955a4e79a2e": ["호출 ", ["index"], "번(전체 ", ["count"], "개)"],
++  "9d35932925b4737b": "테스트 실행",
++  "6d680bb6ae870bb0": "빌드 실행",
++  "53944bfd77186378": "검사 실행",
++  "8a967c800a13bac4": [["action"], " 실행"],
++  "05245960ba341f43": "파일 찾기",
++  "03d06bf1a4d8d0a2": "코드 검색",
++  "a2786f9d562e6101": "이 실행에 기록된 활동이 아직 없습니다.",
++  "6e12efad5db3f872": "다시 조립",
++  "23e191e35d1d90c0": "분해",
++  "6c73949f088402b7": "재생 일시 정지",
++  "b70c0807923bcd4f": "드래그하여 회전",
++  "1a7b3c715df9e765": "활동 따라가기",
++  "3ace8ba8b389472d": "스레드 활동을 기다리는 중…",
++  "909a53cf84c01bb3": "이 스레드에 기록된 실행이 생기면 맵이 표시됩니다.",
++  "2a4938364ca8e4ce": ["실행 ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "시뮬레이션 재생",
++  "3a5a0c1e6e7019a8": "기록된 실행",
++  "0c3b83b773b0e0ca": "에이전트 맵",
++  "f3b493e6861c276b": "실행",
++  "1cd8f835bab931bb": "계획",
++  "19b5de43dfdebc14": "도구",
++  "191d679d77d4fa30": "파일",
++  "8bcb2174415df170": "결과",
++  "ac281446acbaf885": ["실행 ", ["ordinal"]],
++  "9ae1c0a943d4be67": "실행 출력",
++  "ab7f345343d46446": "할 일 목록",
++  "239e02315a53e240": "메시지",
++  "64db2672e6471a54": "불러온 기록에 추가 세부 정보가 없습니다.",
++  "85713031c2c61eb8": "전체 기록을 불러오는 중…",
++  "410595675df3fad6": "전체 기록을 사용할 수 없습니다.",
++  "cee46ae7b73c63e1": "실행 3D 맵. 드래그하거나 화살표 키로 회전합니다.",
++  "e968b80a38a09e77": [["time"], " 이후"],
++  "8e0a0bf6d6c7d8e7": "이 스레드에는 아직 기록이 없습니다.",
++  "fb8a0e9fa2d3ab45": "모두 확인했습니다.",
++  "732f57ffb1cbffe8": "확인함으로 표시",
++  "a400c4040bb2a105": "승인",
++  "f1e1dc74eb233c16": "계획",
++  "720f25616c25c759": "따라잡기",
++  "8a6100aad96222a6": "워크벤치",
++  "92cac16fe1d501cd": "노드 이름",
++  "fb184d5ab1603ad0": "편집 초기화",
++  "0dce9324abeab5ba": [["min"], " ~ ", ["max"], " · 포인트: ", ["count"]],
++  "8aeb99c86077e3ee": [" · 재시작: ", ["count"]],
++  "a6965af40ff24ee8": ["스텝별 ", ["name"]],
++  "ab4abecf34df9300": "스텝",
++  "e2b6fe24740468d6": "파일을 읽는 중…",
++  "16b462401513dd1f": "이 로그에서 숫자 열을 찾지 못했습니다.",
++  "1d818963497b9c49": "SVG 내보내기",
++  "02a28eee18a546c7": "이 스레드에는 그릴 워크스페이스 폴더가 없습니다.",
++  "508fd4e05d2bbf18": "소스 파일 찾기",
++  "d5422365b22802bf": "다이어그램",
++  "0a12fa2f5120f706": "주장",
++  "098b9e2f07fce0ea": "검증됨",
++  "e29071a021532451": "반박됨",
++  "3960c60b8c00b206": "검증 안 됨",
++  "a43a8e102b000575": ["신뢰도 ", ["value"]],
++  "4f932403d45f9863": "순위별 아이디어",
++  "623090ac3362ffcf": "추정",
++  "5ad8b51da8846e31": ["예상 효과: ", ["payoff"]],
++  "a3218820ae8e5cd4": "읽고 검증함",
++  "8065abb23705ed5e": "검증 안 됨",
++  "aed35a2f23f6ec4d": [["commit"], " 검토 (커밋되지 않은 변경 포함)"],
++  "14483bbc88fb7985": [["commit"], " 검토"],
++  "3cea00906d57234e": "근거로 뒷받침되는 지적이 없습니다.",
++  "b8a476b047eed214": "높음",
++  "1385dbf1d12edecf": "보통",
++  "864a3c4e018e6a72": "낮음",
++  "09ff3edb8ba6a089": "빠진 기준선:",
++  "c7c132756263a3ca": "가장 저렴한 확인 방법:",
++  "28a95931a187e6b6": "결과가 예상한 형식과 다릅니다. 원본 결과:",
++  "8899697905326c7f": "조사 질문",
++  "d6a50fa2a1287d73": "비평할 대상",
++  "ac7a8c4464d6f0f8": "무엇을 조사할까요? 범위와 좋은 답이 무엇을 결정하는지 적어 주세요.",
++  "76d48d16817ce45f": "무엇을 비평할까요? 비워 두면 프로젝트의 현재 상태를 비평합니다.",
++  "ef604ce826a52538": "실행을 시작하지 못했습니다. 스레드의 제공자를 사용할 수 있는지 확인하세요.",
++  "17a49f61284b72b6": "결과는 볼 수 있지만 이 연결로는 실행을 시작할 수 없습니다.",
++  "8b5510c51c36576a": "조사 시작",
++  "3f0484a432dd369c": "비평 시작",
++  "cdd2f205d8f3b9f9": "이 스레드에는 아직 조사가 없습니다. 결과는 다시 열어도 여기에 남습니다.",
++  "b1adcc1500e6b00b": "이 스레드에는 아직 비평이 없습니다. 결과는 다시 열어도 여기에 남습니다.",
++  "828e9f7f9a47d49a": ["결과 저장됨 ", ["time"]],
++  "5563b18884fed7e1": ["하위 작업: ", ["count"]],
++  "e3f56802d7667317": "작업 중입니다. 진행 상황은 스레드에도 표시되니 닫았다가 나중에 다시 와도 됩니다.",
++  "04e34e5a8946923d": "이 실행은 결과를 저장하지 않고 끝났습니다. 메시지는 스레드에 있습니다.",
++  "383a32ce311eaaf0": [["min"], " ~ ", ["max"], " · 스텝 ", ["from"], " ~ ", ["to"]],
++  "5880701135d2e0ac": ["공통 스텝 축의 ", ["name"], " (실행: ", ["count"], ")"],
++  "4edd412fbd00df52": "이 스레드에는 실행을 읽어 올 워크스페이스 폴더가 없습니다.",
++  "f1f5794b0b2e62cf": "비교할 스칼라 로그(.csv, .tsv, .jsonl) 찾기",
++  "f1a514c4070e3887": "실행 로그 찾기",
++  "8d1decc3cb49f950": "일치하는 스칼라 로그가 없습니다. 실행 폴더 이름으로 찾아보세요.",
++  "140c8750a390bd52": "로그를 최대 6개까지 고르세요. 이름이 같은 지표는 하나의 스텝 축에 함께 그려집니다.",
++  "43ad373615f72285": ["로그 ", ["total"], "개 중 ", ["loaded"], "개 불러옴"],
++  "91c02fa74a38e0b2": [
++    "지표: ",
++    ["metrics"],
++    " · 재시작: ",
++    ["restarts"],
++    " · 설정: ",
++    ["configs"],
++    " · 체크포인트: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "이 로그는 앞부분만 불러왔습니다",
++  "108be5bfa4be07f4": "이 로그들에는 아직 숫자 계열이 없습니다.",
++  "c623c9d4e791bf39": "심층 조사",
++  "5e44554e5275a937": "비평가",
++  "34a4cead43e778fb": "학습 실행",
++  "ff536c002d8775c2": "메모 입력란에서 평소 사용하는 붙여넣기 단축키를 사용하세요.",
++  "92e2b8d130494704": "메모 입력란에서 텍스트를 선택하고 평소 사용하는 복사 단축키를 사용하세요.",
++  "b6dcb2fa48656b5b": "이 브라우저에만 저장",
++  "864bc45e0f32e2af": "떠오른 생각을 적거나 보관할 내용을 붙여넣으세요.",
++  "7ce1df46c2c65a2d": "로컬 저장소를 사용할 수 없습니다. 닫기 전에 메모를 복사하세요.",
++  "c28ca8b282ae2b58": "로컬에 저장됨",
++  "2a31cc0348bf33f1": "메모 복사",
++  "dd453a0d36748bad": "스킬 이름을 복사할 수 없습니다.",
++  "ddc64ac45bcf6904": [["skill"], " 복사"],
++  "56b74515b80d312a": "스킬 검색",
++  "aae51be36d25446c": "이 프로젝트에 추천",
++  "4186b778525d3b19": "사용 가능한 스킬",
++  "71d963d95c199da6": "스킬 검색 중…",
++  "c37abb468bc8459c": "일치하는 스킬이 없습니다.",
++  "6f8429f2318d4c4e": "이 제공업체에서 사용할 수 있는 스킬이 없습니다.",
++  "6cc82bde86a2de6c": "프로젝트 스킬",
++  "76eb6d4a062b92f5": "메모장",
++  "3804365f4e47e7ff": "제공업체를 선택하면 스킬을 볼 수 있습니다.",
++  "0d9623f0f93951c6": "워크벤치 접기",
++  "05fac5d02583f029": "최근 활동",
++  "44b7c08477214aeb": "요청",
++  "ddf1401b513c827d": "기록 보기",
++  "cb3dc639f8c24984": "최근 실행",
++  "05cc69253c973f86": "답변 필요",
++  "e6a26e148e451b3e": "결정",
++  "a60d1dc88ea7ef30": "결과",
++  "9f6c523d5c8281ea": "진행 중",
++  "2e16413e536035e5": ["변경된 파일 · ", ["count"]],
++  "5d80ee8f15dd2a26": ["이전 업데이트 ", ["count"], "개 표시"],
++  "c48a155ed348724a": "작업이 진행 중입니다. 아직 새 요약이 없습니다.",
++  "f3d3d9890541d54b": ["불러온 활동을 표시하는 중입니다(", ["time"], " 이후)."],
++  "b18e3e588eda37c4": "승인됨",
++  "f9a4396a1dff2daf": "이 패키지 간에 명시적인 로컬 종속성을 찾지 못했습니다.",
++  "1693ab75b92cf0f7": "이 워크플로에서 작업 간 종속성을 찾지 못했습니다.",
++  "83df9ca305dc88d1": ["노드: ", ["count"], " · 링크: ", ["links"]],
++  "3a604c4f1d65364b": [" · 연결되지 않음: ", ["count"]],
++  "d87f14c8d9a1e099": "개요",
++  "4fb0df8685b13af1": "노드 찾기",
++  "19515568dc49eeba": "종속성 다이어그램입니다. 노드를 선택하면 연결을 볼 수 있습니다.",
++  "298b6922353f0e4d": ["연결(", ["count"], "개)"],
++  "6428962d6baba201": "불러온 소스에 연결이 없습니다.",
++  "931ceeb630e6fe9e": "이 노드가 의존하는 항목",
++  "ece5581296a3067a": "이 노드에 의존하는 항목",
++  "7b0dbafae8194d6b": [
++    "노드 표시: ",
++    ["shown"],
++    "/",
++    ["total"],
++    "개. 노드를 선택하여 연결을 살펴보세요."
++  ],
++  "4f5d268968806cc8": "노드를 끌거나 방향키를 눌러 이동하세요.",
++  "7733a0966bb554ca": ["읽은 매니페스트: ", ["count"]],
++  "aa31d7b96c666fd6": ["리비전 ", ["revision"]],
++  "49ac87cca09b853e": "일부 소스 파일이 누락되었거나 일부만 읽을 수 있었습니다.",
++  "3bdda8dde2891120": "이름이 있고 읽을 수 있는 패키지를 찾지 못했습니다.",
++  "ba902732e8ebe058": "이 워크플로에서 읽을 수 있는 작업을 찾지 못했습니다.",
++  "36f04464a344e4cd": "이 로그의 일부만 읽을 수 있었습니다.",
++  "3bb68d0256671334": "패키지 매니페스트 읽는 중…",
++  "da0283a264f371af": "워크스페이스 패키지",
++  "d51ec44da700aa45": "연결이 있는 다이어그램을 찾는 중…",
++  "6b67885706c30ef9": "워크플로, package.json 또는 메트릭 로그 찾기",
++  "2ef0267bd5152505": "조건에 맞는 지원 파일이 없습니다.",
++  "f6709876b351298a": "파일 검색 닫기",
++  "2d953f6a28ba58e5": "파일 선택",
++  "e222b54ff1eae569": "소스 자동 선택",
++  "3f8be75de62f42e8": ["‘", ["word"], "’와 일치"],
++  "3821eca83a8bf846": "프로젝트 스킬",
++  "17633790e9ab99c7": "제공자가 아직 컨텍스트 사용량을 보고하지 않았습니다.",
++  "861d821b6f30ad27": [["used"], "개 토큰 사용"],
++  "3fa4196fe691c4be": [["used"], "/", ["capacity"], "개 토큰"],
++  "5ae1b29209dddc03": [["tokens"], "개 토큰 남음"],
++  "88b58bdec674606b": "용량을 알 수 없음",
++  "5279879db8e6f6ec": ["자동 압축 기준: ", ["tokens"], "개 토큰"],
++  "ab10c4cdfe1b9035": "컨텍스트 압축 중…",
++  "212bbcc5aa151dc6": [["name"], " 홈"],
++  "717cb7cf7af9b7e6": "도구 모음 맞춤 설정",
++  "b35f3e01cce70c76": "초기화",
++  "869247bb98f5e773": "데스크톱에서 컨텍스트 열기",
++  "284bf625b291d509": "Black Squadron 테마 사용",
++  "f401c404eb513afd": "테마를 적용할 수 없습니다."
+ }
+diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
+index 53122c08a..a23860c2f 100644
+--- a/apps/web/src/i18n/translations/pl.json
++++ b/apps/web/src/i18n/translations/pl.json
+@@ -22936,7 +22936,6 @@
+   "5d79960ab601b701": "Wybierz skrót",
+   "2fbd421139ce3c29": "Wstecz",
+   "c4828c33d09ed09c": "Do przodu",
+-  "18600b36873c0a35": "Strona główna T3 Code",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -25131,5 +25130,203 @@
+   "66825eec862c9c1c": "Włącz tylko to, co chcesz wypróbować. Każdą z nich możesz później wyłączyć tutaj.",
+   "454bb336dd9f898e": "Wróć",
+   "0cba1f5dd57f69fe": "Rozumiem",
+-  "7fb7ec3e37bcad13": "Nie udało się zapisać. Spróbuj ponownie."
++  "7fb7ec3e37bcad13": "Nie udało się zapisać. Spróbuj ponownie.",
++  "8c1e9eab4726fd83": "Plany",
++  "b8a0c02f35d8ca60": "Testy",
++  "63bca945aaf88c61": "Wyniki",
++  "a0f313bfb6c253ec": "Filtruj aktywność",
++  "cc61c0e08d01bcfe": "Wszystkie",
++  "d7cf90dce629456e": "Połącz filtry",
++  "3a715cdd915d06c5": "Odtwórz",
++  "addc7f3b72bc48c6": "Zresetuj widok",
++  "59654829915877a1": [["visible"], " z ", ["total"], " aktywności"],
++  "3735799fa7261705": "Sprawdź wywołanie",
++  "94d72955a4e79a2e": ["Wywołanie ", ["index"], " z ", ["count"]],
++  "9d35932925b4737b": "Uruchom testy",
++  "6d680bb6ae870bb0": "Uruchom kompilację",
++  "53944bfd77186378": "Uruchom kontrole",
++  "8a967c800a13bac4": ["Uruchom ", ["action"]],
++  "05245960ba341f43": "Znajdź pliki",
++  "03d06bf1a4d8d0a2": "Przeszukaj kod",
++  "a2786f9d562e6101": "W tym przebiegu nie zarejestrowano jeszcze żadnej aktywności.",
++  "6e12efad5db3f872": "Złóż ponownie",
++  "23e191e35d1d90c0": "Rozłóż",
++  "6c73949f088402b7": "Wstrzymaj odtwarzanie",
++  "b70c0807923bcd4f": "Przeciągnij, aby obracać",
++  "1a7b3c715df9e765": "Śledź aktywność",
++  "3ace8ba8b389472d": "Oczekiwanie na aktywność wątku…",
++  "909a53cf84c01bb3": "Mapa pojawi się, gdy ten wątek będzie miał zarejestrowany przebieg.",
++  "2a4938364ca8e4ce": ["Przebieg ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Symulowane odtworzenie",
++  "3a5a0c1e6e7019a8": "Zarejestrowany przebieg",
++  "0c3b83b773b0e0ca": "Mapa agentów",
++  "f3b493e6861c276b": "Przebieg",
++  "1cd8f835bab931bb": "Plan",
++  "19b5de43dfdebc14": "Narzędzie",
++  "191d679d77d4fa30": "Plik",
++  "8bcb2174415df170": "Wynik",
++  "ac281446acbaf885": ["Przebieg ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Wynik uruchomienia",
++  "ab7f345343d46446": "Lista zadań",
++  "239e02315a53e240": "Wiadomość",
++  "64db2672e6471a54": "Brak dodatkowych szczegółów w załadowanym zapisie.",
++  "85713031c2c61eb8": "Wczytywanie pełnego zapisu…",
++  "410595675df3fad6": "Pełny zapis jest niedostępny.",
++  "cee46ae7b73c63e1": "Trójwymiarowa mapa przebiegu. Przeciągnij lub użyj strzałek, aby obracać.",
++  "e968b80a38a09e77": ["Od ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "W tym wątku nie ma jeszcze żadnych zapisów.",
++  "fb8a0e9fa2d3ab45": "Wszystko nadrobione.",
++  "732f57ffb1cbffe8": "Oznacz jako nadrobione",
++  "a400c4040bb2a105": "Zatwierdzenie",
++  "f1e1dc74eb233c16": "Plan",
++  "720f25616c25c759": "Nadrób zaległości",
++  "8a6100aad96222a6": "Warsztat",
++  "92cac16fe1d501cd": "Etykieta węzła",
++  "fb184d5ab1603ad0": "Cofnij zmiany",
++  "0dce9324abeab5ba": [["min"], " do ", ["max"], " · punkty: ", ["count"]],
++  "8aeb99c86077e3ee": [" · restarty: ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " w kolejnych krokach"],
++  "ab4abecf34df9300": "krok",
++  "e2b6fe24740468d6": "Odczytywanie pliku…",
++  "16b462401513dd1f": "W tym logu nie znaleziono kolumn liczbowych.",
++  "1d818963497b9c49": "Eksportuj SVG",
++  "02a28eee18a546c7": "Ten wątek nie ma folderu roboczego, z którego można rysować.",
++  "508fd4e05d2bbf18": "Znajdź plik źródłowy",
++  "d5422365b22802bf": "Diagramy",
++  "0a12fa2f5120f706": "Twierdzenia",
++  "098b9e2f07fce0ea": "Zweryfikowane",
++  "e29071a021532451": "Podważone",
++  "3960c60b8c00b206": "Niezweryfikowane",
++  "a43a8e102b000575": ["Pewność ", ["value"]],
++  "4f932403d45f9863": "Pomysły według rangi",
++  "623090ac3362ffcf": "Szacunek",
++  "5ad8b51da8846e31": ["Oczekiwana korzyść: ", ["payoff"]],
++  "a3218820ae8e5cd4": "Przeczytane i zweryfikowane",
++  "8065abb23705ed5e": "Niezweryfikowane",
++  "aed35a2f23f6ec4d": ["Sprawdzono ", ["commit"], " z niezatwierdzonymi zmianami"],
++  "14483bbc88fb7985": ["Sprawdzono ", ["commit"]],
++  "3cea00906d57234e": "Brak ustaleń popartych dowodami.",
++  "b8a476b047eed214": "Wysoka",
++  "1385dbf1d12edecf": "Średnia",
++  "864a3c4e018e6a72": "Niska",
++  "09ff3edb8ba6a089": "Brakujące punkty odniesienia:",
++  "c7c132756263a3ca": "Najtańszy sprawdzian:",
++  "28a95931a187e6b6": "Wynik nie ma oczekiwanej postaci. Surowy wynik:",
++  "8899697905326c7f": "Pytanie badawcze",
++  "d6a50fa2a1287d73": "Co ocenić",
++  "ac7a8c4464d6f0f8": "Co zbadać? Podaj zakres i to, o czym ma rozstrzygnąć dobra odpowiedź.",
++  "76d48d16817ce45f": "Co ocenić? Zostaw puste, aby ocenić obecny stan projektu.",
++  "ef604ce826a52538": "Nie udało się uruchomić. Sprawdź, czy dostawca wątku jest dostępny.",
++  "17a49f61284b72b6": "Możesz czytać wyniki, ale to połączenie nie może uruchamiać zadań.",
++  "8b5510c51c36576a": "Rozpocznij badanie",
++  "3f0484a432dd369c": "Rozpocznij ocenę",
++  "cdd2f205d8f3b9f9": "W tym wątku nie ma jeszcze badań. Wyniki zostają tu po ponownym otwarciu.",
++  "b1adcc1500e6b00b": "W tym wątku nie ma jeszcze ocen. Wyniki zostają tu po ponownym otwarciu.",
++  "828e9f7f9a47d49a": ["Wynik zapisano ", ["time"]],
++  "5563b18884fed7e1": ["zadania podrzędne: ", ["count"]],
++  "e3f56802d7667317": "Trwa. Postęp widać też w wątku; możesz to zamknąć i wrócić później.",
++  "04e34e5a8946923d": "To zadanie zakończyło się bez zapisanego wyniku. Jego wiadomości są w wątku.",
++  "383a32ce311eaaf0": [["min"], " do ", ["max"], " · kroki ", ["from"], " do ", ["to"]],
++  "5880701135d2e0ac": [["name"], " na wspólnej osi kroków (przebiegi: ", ["count"], ")"],
++  "4edd412fbd00df52": "Ten wątek nie ma folderu roboczego, z którego można czytać przebiegi.",
++  "f1f5794b0b2e62cf": "Znajdź logi skalarne (.csv, .tsv, .jsonl) do porównania",
++  "f1a514c4070e3887": "Znajdź logi przebiegów",
++  "8d1decc3cb49f950": "Brak pasujących logów skalarnych. Spróbuj nazwy folderu przebiegu.",
++  "140c8750a390bd52": "Wybierz do sześciu logów. Metryki o tej samej nazwie są rysowane razem na jednej osi kroków.",
++  "43ad373615f72285": ["Wczytano ", ["loaded"], " z ", ["total"], " logów"],
++  "91c02fa74a38e0b2": [
++    "metryki: ",
++    ["metrics"],
++    " · restarty: ",
++    ["restarts"],
++    " · konfiguracje: ",
++    ["configs"],
++    " · punkty kontrolne: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "wczytano tylko początek tego logu",
++  "108be5bfa4be07f4": "W tych logach nie ma jeszcze serii liczbowych.",
++  "c623c9d4e791bf39": "Dogłębne badanie",
++  "5e44554e5275a937": "Krytyk",
++  "34a4cead43e778fb": "Przebiegi treningowe",
++  "ff536c002d8775c2": "Użyj zwykłego skrótu wklejania w polu notatek.",
++  "92e2b8d130494704": "Zaznacz tekst w polu notatek i użyj zwykłego skrótu kopiowania.",
++  "b6dcb2fa48656b5b": "Tylko w tej przeglądarce",
++  "864bc45e0f32e2af": "Zapisz pomysł lub wklej coś, co chcesz zachować.",
++  "7ce1df46c2c65a2d": "Pamięć lokalna jest niedostępna. Skopiuj notatki przed zamknięciem.",
++  "c28ca8b282ae2b58": "Zapisano lokalnie",
++  "2a31cc0348bf33f1": "Kopiuj notatki",
++  "dd453a0d36748bad": "Nie udało się skopiować nazwy umiejętności.",
++  "ddc64ac45bcf6904": ["Kopiuj ", ["skill"]],
++  "56b74515b80d312a": "Szukaj umiejętności",
++  "aae51be36d25446c": "Polecane dla tego projektu",
++  "4186b778525d3b19": "Dostępne umiejętności",
++  "71d963d95c199da6": "Wyszukiwanie umiejętności…",
++  "c37abb468bc8459c": "Nie znaleziono pasujących umiejętności.",
++  "6f8429f2318d4c4e": "Ten dostawca nie udostępnia tu żadnych umiejętności.",
++  "6cc82bde86a2de6c": "Umiejętności projektu",
++  "76eb6d4a062b92f5": "Notatnik",
++  "3804365f4e47e7ff": "Wybierz dostawcę, aby zobaczyć jego umiejętności.",
++  "0d9623f0f93951c6": "Zwiń obszar roboczy",
++  "05fac5d02583f029": "Ostatnia aktywność",
++  "44b7c08477214aeb": "Żądanie",
++  "ddf1401b513c827d": "Zobacz wpis",
++  "cb3dc639f8c24984": "Ostatnie uruchomienie",
++  "05cc69253c973f86": "Wymaga Twojej odpowiedzi",
++  "e6a26e148e451b3e": "Decyzja",
++  "a60d1dc88ea7ef30": "Wynik",
++  "9f6c523d5c8281ea": "W toku",
++  "2e16413e536035e5": ["Zmienione pliki · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Pokaż wcześniejsze aktualizacje (", ["count"], ")"],
++  "c48a155ed348724a": "Prace trwają. Nie ma jeszcze nowego podsumowania.",
++  "f3d3d9890541d54b": ["Wyświetlana jest wczytana aktywność od ", ["time"], "."],
++  "b18e3e588eda37c4": "Zatwierdzono",
++  "f9a4396a1dff2daf": "Nie znaleziono bezpośrednio zadeklarowanych lokalnych zależności między tymi pakietami.",
++  "1693ab75b92cf0f7": "Nie znaleziono zależności między zadaniami w tym przepływie pracy.",
++  "83df9ca305dc88d1": ["Węzły: ", ["count"], " · Połączenia: ", ["links"]],
++  "3a604c4f1d65364b": [" · Bez połączeń: ", ["count"]],
++  "d87f14c8d9a1e099": "Przegląd",
++  "4fb0df8685b13af1": "Znajdź węzeł",
++  "19515568dc49eeba": "Diagram zależności. Wybierz węzeł, aby zobaczyć jego połączenia.",
++  "298b6922353f0e4d": ["Połączenia (", ["count"], ")"],
++  "6428962d6baba201": "Brak połączeń we wczytanym źródle.",
++  "931ceeb630e6fe9e": "Zależy od",
++  "ece5581296a3067a": "Wymagany przez",
++  "7b0dbafae8194d6b": [
++    "Wyświetlono ",
++    ["shown"],
++    " z ",
++    ["total"],
++    " węzłów. Wybierz węzeł, aby zobaczyć jego połączenia."
++  ],
++  "4f5d268968806cc8": "Przeciągnij węzeł lub przesuń go klawiszami strzałek.",
++  "7733a0966bb554ca": ["Odczytane manifesty: ", ["count"]],
++  "aa31d7b96c666fd6": ["Rewizja ", ["revision"]],
++  "49ac87cca09b853e": "Niektóre pliki źródłowe pominięto lub odczytano tylko częściowo.",
++  "3bdda8dde2891120": "Nie znaleziono pakietów z nazwą, które można odczytać.",
++  "ba902732e8ebe058": "Nie znaleziono w tym przepływie pracy zadań, które można odczytać.",
++  "36f04464a344e4cd": "Udało się odczytać tylko część tego dziennika.",
++  "3bb68d0256671334": "Odczytywanie manifestów pakietów…",
++  "da0283a264f371af": "Pakiety obszaru roboczego",
++  "d51ec44da700aa45": "Szukanie diagramu zawierającego połączenia…",
++  "6b67885706c30ef9": "Znajdź przepływ pracy, plik package.json lub dziennik metryk",
++  "2ef0267bd5152505": "Brak pasujących plików w obsługiwanych formatach.",
++  "f6709876b351298a": "Zamknij wyszukiwanie plików",
++  "2d953f6a28ba58e5": "Wybierz plik",
++  "e222b54ff1eae569": "Wybierz źródło automatycznie",
++  "3f8be75de62f42e8": ["Pasuje do „", ["word"], "”"],
++  "3821eca83a8bf846": "Umiejętność projektu",
++  "17633790e9ab99c7": "Dostawca nie podał jeszcze informacji o wykorzystaniu kontekstu.",
++  "861d821b6f30ad27": [["used"], " — liczba użytych tokenów"],
++  "3fa4196fe691c4be": [["used"], " z ", ["capacity"], " tokenów"],
++  "5ae1b29209dddc03": [["tokens"], " — liczba pozostałych tokenów"],
++  "88b58bdec674606b": "Nieznana pojemność",
++  "5279879db8e6f6ec": ["Kompaktuj automatycznie po osiągnięciu ", ["tokens"], " tokenów"],
++  "ab10c4cdfe1b9035": "Kompaktowanie kontekstu…",
++  "212bbcc5aa151dc6": ["Strona główna ", ["name"]],
++  "717cb7cf7af9b7e6": "Dostosuj pasek",
++  "b35f3e01cce70c76": "Resetuj",
++  "869247bb98f5e773": "Otwieraj kontekst na komputerze",
++  "284bf625b291d509": "Użyj motywu Black Squadron",
++  "f401c404eb513afd": "Nie udało się zastosować motywu."
+ }
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index 896950203..1f6d945e4 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -21394,7 +21394,6 @@
+   "5d79960ab601b701": "Escolher atalho",
+   "2fbd421139ce3c29": "Voltar",
+   "c4828c33d09ed09c": "Avançar",
+-  "18600b36873c0a35": "Início do T3 Code",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -23457,5 +23456,203 @@
+   "66825eec862c9c1c": "Ative apenas o que você quiser testar. Você pode desativar qualquer um deles aqui depois.",
+   "454bb336dd9f898e": "Voltar",
+   "0cba1f5dd57f69fe": "Entendi",
+-  "7fb7ec3e37bcad13": "Não foi possível salvar. Tente novamente."
++  "7fb7ec3e37bcad13": "Não foi possível salvar. Tente novamente.",
++  "8c1e9eab4726fd83": "Planos",
++  "b8a0c02f35d8ca60": "Testes",
++  "63bca945aaf88c61": "Resultados",
++  "a0f313bfb6c253ec": "Filtrar atividades",
++  "cc61c0e08d01bcfe": "Todas",
++  "d7cf90dce629456e": "Combinar filtros",
++  "3a715cdd915d06c5": "Reproduzir",
++  "addc7f3b72bc48c6": "Redefinir visualização",
++  "59654829915877a1": [["visible"], " de ", ["total"], " atividades"],
++  "3735799fa7261705": "Inspecionar chamada",
++  "94d72955a4e79a2e": ["Chamada ", ["index"], " de ", ["count"]],
++  "9d35932925b4737b": "Executar testes",
++  "6d680bb6ae870bb0": "Executar build",
++  "53944bfd77186378": "Executar verificações",
++  "8a967c800a13bac4": ["Executar ", ["action"]],
++  "05245960ba341f43": "Encontrar arquivos",
++  "03d06bf1a4d8d0a2": "Pesquisar no código",
++  "a2786f9d562e6101": "Nenhuma atividade registrada nesta execução ainda.",
++  "6e12efad5db3f872": "Remontar",
++  "23e191e35d1d90c0": "Desmontar",
++  "6c73949f088402b7": "Pausar reprodução",
++  "b70c0807923bcd4f": "Arraste para orbitar",
++  "1a7b3c715df9e765": "Seguir atividade",
++  "3ace8ba8b389472d": "Aguardando atividade da thread…",
++  "909a53cf84c01bb3": "O mapa aparecerá quando esta thread tiver uma execução registrada.",
++  "2a4938364ca8e4ce": ["Execução ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Reprodução simulada",
++  "3a5a0c1e6e7019a8": "Execução registrada",
++  "0c3b83b773b0e0ca": "Mapa de agentes",
++  "f3b493e6861c276b": "Execução",
++  "1cd8f835bab931bb": "Plano",
++  "19b5de43dfdebc14": "Ferramenta",
++  "191d679d77d4fa30": "Arquivo",
++  "8bcb2174415df170": "Resultado",
++  "ac281446acbaf885": ["Execução ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Saída da execução",
++  "ab7f345343d46446": "Lista de tarefas",
++  "239e02315a53e240": "Mensagem",
++  "64db2672e6471a54": "Nenhum detalhe adicional no registro carregado.",
++  "85713031c2c61eb8": "Carregando o registro completo…",
++  "410595675df3fad6": "Registro completo indisponível.",
++  "cee46ae7b73c63e1": "Mapa tridimensional da execução. Arraste ou use as setas para girar.",
++  "e968b80a38a09e77": ["Desde ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "Nada foi registrado nesta conversa ainda.",
++  "fb8a0e9fa2d3ab45": "Você está em dia.",
++  "732f57ffb1cbffe8": "Marcar como em dia",
++  "a400c4040bb2a105": "Aprovação",
++  "f1e1dc74eb233c16": "Plano",
++  "720f25616c25c759": "Me atualize",
++  "8a6100aad96222a6": "Bancada",
++  "92cac16fe1d501cd": "Rótulo do nó",
++  "fb184d5ab1603ad0": "Redefinir edições",
++  "0dce9324abeab5ba": [["min"], " a ", ["max"], " · pontos: ", ["count"]],
++  "8aeb99c86077e3ee": [" · reinícios: ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " por passo"],
++  "ab4abecf34df9300": "passo",
++  "e2b6fe24740468d6": "Lendo o arquivo…",
++  "16b462401513dd1f": "Nenhuma coluna numérica encontrada neste log.",
++  "1d818963497b9c49": "Exportar SVG",
++  "02a28eee18a546c7": "Esta conversa não tem uma pasta de trabalho para gerar o diagrama.",
++  "508fd4e05d2bbf18": "Encontrar um arquivo de origem",
++  "d5422365b22802bf": "Diagramas",
++  "0a12fa2f5120f706": "Afirmações",
++  "098b9e2f07fce0ea": "Verificada",
++  "e29071a021532451": "Contradita",
++  "3960c60b8c00b206": "Não verificada",
++  "a43a8e102b000575": ["Confiança ", ["value"]],
++  "4f932403d45f9863": "Ideias classificadas",
++  "623090ac3362ffcf": "Estimativa",
++  "5ad8b51da8846e31": ["Retorno esperado: ", ["payoff"]],
++  "a3218820ae8e5cd4": "Lida e verificada",
++  "8065abb23705ed5e": "Não verificada",
++  "aed35a2f23f6ec4d": ["Revisado ", ["commit"], " com alterações não commitadas"],
++  "14483bbc88fb7985": ["Revisado ", ["commit"]],
++  "3cea00906d57234e": "Nenhum achado sustentado pelas evidências.",
++  "b8a476b047eed214": "Alta",
++  "1385dbf1d12edecf": "Média",
++  "864a3c4e018e6a72": "Baixa",
++  "09ff3edb8ba6a089": "Linhas de base ausentes:",
++  "c7c132756263a3ca": "Verificação mais barata:",
++  "28a95931a187e6b6": "O resultado não tem o formato esperado. Resultado bruto:",
++  "8899697905326c7f": "Pergunta de pesquisa",
++  "d6a50fa2a1287d73": "O que criticar",
++  "ac7a8c4464d6f0f8": "O que deve ser pesquisado? Diga o escopo e o que uma boa resposta decide.",
++  "76d48d16817ce45f": "O que deve ser criticado? Deixe vazio para criticar o estado atual do projeto.",
++  "ef604ce826a52538": "Não foi possível iniciar a execução. Verifique se o provedor da conversa está disponível.",
++  "17a49f61284b72b6": "Você pode ler os resultados, mas esta conexão não pode iniciar execuções.",
++  "8b5510c51c36576a": "Iniciar pesquisa",
++  "3f0484a432dd369c": "Iniciar crítica",
++  "cdd2f205d8f3b9f9": "Ainda não há pesquisas nesta conversa. Os resultados ficam aqui quando você a reabrir.",
++  "b1adcc1500e6b00b": "Ainda não há críticas nesta conversa. Os resultados ficam aqui quando você a reabrir.",
++  "828e9f7f9a47d49a": ["Resultado salvo ", ["time"]],
++  "5563b18884fed7e1": ["subtarefas: ", ["count"]],
++  "e3f56802d7667317": "Em andamento. O progresso também aparece na conversa; você pode fechar isto e voltar depois.",
++  "04e34e5a8946923d": "Esta execução terminou sem um resultado salvo. As mensagens estão na conversa.",
++  "383a32ce311eaaf0": [["min"], " a ", ["max"], " · passos ", ["from"], " a ", ["to"]],
++  "5880701135d2e0ac": [["name"], " em um eixo de passos comum (execuções: ", ["count"], ")"],
++  "4edd412fbd00df52": "Esta conversa não tem uma pasta de trabalho para ler execuções.",
++  "f1f5794b0b2e62cf": "Encontre logs escalares (.csv, .tsv, .jsonl) para comparar",
++  "f1a514c4070e3887": "Encontrar logs de execução",
++  "8d1decc3cb49f950": "Nenhum log escalar encontrado. Tente o nome de uma pasta de execução.",
++  "140c8750a390bd52": "Escolha até seis logs. Métricas com o mesmo nome são desenhadas juntas em um eixo de passos.",
++  "43ad373615f72285": ["Carregados ", ["loaded"], " de ", ["total"], " logs"],
++  "91c02fa74a38e0b2": [
++    "métricas: ",
++    ["metrics"],
++    " · reinícios: ",
++    ["restarts"],
++    " · configurações: ",
++    ["configs"],
++    " · checkpoints: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "só o início deste log foi carregado",
++  "108be5bfa4be07f4": "Ainda não há séries numéricas nestes logs.",
++  "c623c9d4e791bf39": "Pesquisa aprofundada",
++  "5e44554e5275a937": "Crítico",
++  "34a4cead43e778fb": "Execuções de treino",
++  "ff536c002d8775c2": "Use seu atalho habitual para colar no campo de notas.",
++  "92e2b8d130494704": "Selecione o texto no campo de notas e use seu atalho habitual para copiar.",
++  "b6dcb2fa48656b5b": "Apenas neste navegador",
++  "864bc45e0f32e2af": "Anote uma ideia ou cole algo que deseja guardar.",
++  "7ce1df46c2c65a2d": "O armazenamento local está indisponível. Copie suas notas antes de fechar.",
++  "c28ca8b282ae2b58": "Salvo localmente",
++  "2a31cc0348bf33f1": "Copiar notas",
++  "dd453a0d36748bad": "Não foi possível copiar o nome da habilidade.",
++  "ddc64ac45bcf6904": ["Copiar ", ["skill"]],
++  "56b74515b80d312a": "Buscar habilidades",
++  "aae51be36d25446c": "Sugeridas para este projeto",
++  "4186b778525d3b19": "Habilidades disponíveis",
++  "71d963d95c199da6": "Buscando habilidades…",
++  "c37abb468bc8459c": "Nenhuma habilidade correspondente.",
++  "6f8429f2318d4c4e": "Este provedor não tem habilidades disponíveis aqui.",
++  "6cc82bde86a2de6c": "Habilidades do projeto",
++  "76eb6d4a062b92f5": "Bloco de notas",
++  "3804365f4e47e7ff": "Selecione um provedor para ver suas habilidades.",
++  "0d9623f0f93951c6": "Recolher a bancada de trabalho",
++  "05fac5d02583f029": "Atividade recente",
++  "44b7c08477214aeb": "Solicitação",
++  "ddf1401b513c827d": "Ver registro",
++  "cb3dc639f8c24984": "Última execução",
++  "05cc69253c973f86": "Aguardando sua resposta",
++  "e6a26e148e451b3e": "Decisão",
++  "a60d1dc88ea7ef30": "Resultado",
++  "9f6c523d5c8281ea": "Em andamento",
++  "2e16413e536035e5": ["Arquivos alterados · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Mostrar ", ["count"], " atualizações anteriores"],
++  "c48a155ed348724a": "O trabalho está em andamento. Ainda não há um novo resumo.",
++  "f3d3d9890541d54b": ["Exibindo a atividade carregada desde ", ["time"], "."],
++  "b18e3e588eda37c4": "Aprovado",
++  "f9a4396a1dff2daf": "Não foi encontrada nenhuma dependência local explícita entre esses pacotes.",
++  "1693ab75b92cf0f7": "Não foi encontrada nenhuma dependência entre os jobs deste fluxo de trabalho.",
++  "83df9ca305dc88d1": ["Nós: ", ["count"], " · Links: ", ["links"]],
++  "3a604c4f1d65364b": [" · Sem conexão: ", ["count"]],
++  "d87f14c8d9a1e099": "Visão geral",
++  "4fb0df8685b13af1": "Encontrar um nó",
++  "19515568dc49eeba": "Diagrama de dependências. Selecione um nó para ver suas conexões.",
++  "298b6922353f0e4d": ["Conexões (", ["count"], ")"],
++  "6428962d6baba201": "Nenhuma conexão na fonte carregada.",
++  "931ceeb630e6fe9e": "Depende de",
++  "ece5581296a3067a": "Necessário para",
++  "7b0dbafae8194d6b": [
++    "Exibindo ",
++    ["shown"],
++    " de ",
++    ["total"],
++    " nós. Selecione um nó para explorar suas conexões."
++  ],
++  "4f5d268968806cc8": "Arraste um nó ou use as teclas de seta para movê-lo.",
++  "7733a0966bb554ca": ["Manifestos lidos: ", ["count"]],
++  "aa31d7b96c666fd6": ["Revisão ", ["revision"]],
++  "49ac87cca09b853e": "Alguns arquivos de origem foram ignorados ou só puderam ser lidos parcialmente.",
++  "3bdda8dde2891120": "Não foram encontrados pacotes legíveis com nome.",
++  "ba902732e8ebe058": "Não foram encontrados jobs legíveis neste fluxo de trabalho.",
++  "36f04464a344e4cd": "Só foi possível ler parte deste registro.",
++  "3bb68d0256671334": "Lendo os manifestos dos pacotes…",
++  "da0283a264f371af": "Pacotes do espaço de trabalho",
++  "d51ec44da700aa45": "Procurando um diagrama com conexões…",
++  "6b67885706c30ef9": "Encontre um fluxo de trabalho, um package.json ou um registro de métricas",
++  "2ef0267bd5152505": "Nenhum arquivo compatível corresponde à busca.",
++  "f6709876b351298a": "Fechar a busca de arquivos",
++  "2d953f6a28ba58e5": "Escolher arquivo",
++  "e222b54ff1eae569": "Selecionar a fonte automaticamente",
++  "3f8be75de62f42e8": ["Corresponde a “", ["word"], "”"],
++  "3821eca83a8bf846": "Habilidade do projeto",
++  "17633790e9ab99c7": "O provedor ainda não informou o uso do contexto.",
++  "861d821b6f30ad27": [["used"], " tokens usados"],
++  "3fa4196fe691c4be": [["used"], " de ", ["capacity"], " tokens"],
++  "5ae1b29209dddc03": [["tokens"], " tokens restantes"],
++  "88b58bdec674606b": "Capacidade desconhecida",
++  "5279879db8e6f6ec": ["Compactar automaticamente ao atingir ", ["tokens"], " tokens"],
++  "ab10c4cdfe1b9035": "Compactando o contexto…",
++  "212bbcc5aa151dc6": ["Início de ", ["name"]],
++  "717cb7cf7af9b7e6": "Personalizar barra",
++  "b35f3e01cce70c76": "Redefinir",
++  "869247bb98f5e773": "Abrir contexto no computador",
++  "284bf625b291d509": "Usar tema Black Squadron",
++  "f401c404eb513afd": "Não foi possível aplicar o tema."
+ }
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index 5a61b0ff2..50b44d7df 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -22753,7 +22753,6 @@
+   "5d79960ab601b701": "Выбрать сочетание",
+   "2fbd421139ce3c29": "Назад",
+   "c4828c33d09ed09c": "Вперёд",
+-  "18600b36873c0a35": "Главная T3 Code",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -24975,5 +24974,203 @@
+   "66825eec862c9c1c": "Включайте только то, что хотите попробовать. Позже любую из них можно выключить здесь.",
+   "454bb336dd9f898e": "Назад",
+   "0cba1f5dd57f69fe": "Понятно",
+-  "7fb7ec3e37bcad13": "Не удалось сохранить. Попробуйте ещё раз."
++  "7fb7ec3e37bcad13": "Не удалось сохранить. Попробуйте ещё раз.",
++  "8c1e9eab4726fd83": "Планы",
++  "b8a0c02f35d8ca60": "Тесты",
++  "63bca945aaf88c61": "Результаты",
++  "a0f313bfb6c253ec": "Фильтровать активность",
++  "cc61c0e08d01bcfe": "Все",
++  "d7cf90dce629456e": "Объединить фильтры",
++  "3a715cdd915d06c5": "Воспроизвести",
++  "addc7f3b72bc48c6": "Сбросить вид",
++  "59654829915877a1": [["visible"], " из ", ["total"], " действий"],
++  "3735799fa7261705": "Просмотреть вызов",
++  "94d72955a4e79a2e": ["Вызов ", ["index"], " из ", ["count"]],
++  "9d35932925b4737b": "Запустить тесты",
++  "6d680bb6ae870bb0": "Запустить сборку",
++  "53944bfd77186378": "Запустить проверки",
++  "8a967c800a13bac4": ["Запустить ", ["action"]],
++  "05245960ba341f43": "Найти файлы",
++  "03d06bf1a4d8d0a2": "Поиск по коду",
++  "a2786f9d562e6101": "В этом запуске пока нет записанной активности.",
++  "6e12efad5db3f872": "Собрать обратно",
++  "23e191e35d1d90c0": "Разобрать",
++  "6c73949f088402b7": "Пауза воспроизведения",
++  "b70c0807923bcd4f": "Перетащите для вращения",
++  "1a7b3c715df9e765": "Следить за активностью",
++  "3ace8ba8b389472d": "Ожидание активности в потоке…",
++  "909a53cf84c01bb3": "Карта появится, когда в этом потоке будет записанный запуск.",
++  "2a4938364ca8e4ce": ["Запуск ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Имитация воспроизведения",
++  "3a5a0c1e6e7019a8": "Записанный запуск",
++  "0c3b83b773b0e0ca": "Карта агентов",
++  "f3b493e6861c276b": "Запуск",
++  "1cd8f835bab931bb": "План",
++  "19b5de43dfdebc14": "Инструмент",
++  "191d679d77d4fa30": "Файл",
++  "8bcb2174415df170": "Результат",
++  "ac281446acbaf885": ["Запуск ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Результат запуска",
++  "ab7f345343d46446": "Список задач",
++  "239e02315a53e240": "Сообщение",
++  "64db2672e6471a54": "В загруженной записи нет дополнительных сведений.",
++  "85713031c2c61eb8": "Загрузка полной записи…",
++  "410595675df3fad6": "Полная запись недоступна.",
++  "cee46ae7b73c63e1": "Трёхмерная карта запуска. Перетащите или используйте стрелки для поворота.",
++  "e968b80a38a09e77": ["С ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "В этой ветке пока ничего не записано.",
++  "fb8a0e9fa2d3ab45": "Вы в курсе всего.",
++  "732f57ffb1cbffe8": "Отметить как прочитанное",
++  "a400c4040bb2a105": "Одобрение",
++  "f1e1dc74eb233c16": "План",
++  "720f25616c25c759": "Что я пропустил",
++  "8a6100aad96222a6": "Верстак",
++  "92cac16fe1d501cd": "Подпись узла",
++  "fb184d5ab1603ad0": "Сбросить изменения",
++  "0dce9324abeab5ba": [["min"], " – ", ["max"], " · точек: ", ["count"]],
++  "8aeb99c86077e3ee": [" · перезапусков: ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " по шагам"],
++  "ab4abecf34df9300": "шаг",
++  "e2b6fe24740468d6": "Чтение файла…",
++  "16b462401513dd1f": "В этом журнале не найдено числовых столбцов.",
++  "1d818963497b9c49": "Экспорт в SVG",
++  "02a28eee18a546c7": "У этой ветки нет рабочей папки для построения диаграммы.",
++  "508fd4e05d2bbf18": "Найти исходный файл",
++  "d5422365b22802bf": "Диаграммы",
++  "0a12fa2f5120f706": "Утверждения",
++  "098b9e2f07fce0ea": "Подтверждено",
++  "e29071a021532451": "Опровергнуто",
++  "3960c60b8c00b206": "Не подтверждено",
++  "a43a8e102b000575": ["Уверенность ", ["value"]],
++  "4f932403d45f9863": "Идеи по приоритету",
++  "623090ac3362ffcf": "Оценка",
++  "5ad8b51da8846e31": ["Ожидаемая польза: ", ["payoff"]],
++  "a3218820ae8e5cd4": "Прочитано и проверено",
++  "8065abb23705ed5e": "Не проверено",
++  "aed35a2f23f6ec4d": ["Проверено: ", ["commit"], " с незафиксированными изменениями"],
++  "14483bbc88fb7985": ["Проверено: ", ["commit"]],
++  "3cea00906d57234e": "Нет замечаний, подтверждённых фактами.",
++  "b8a476b047eed214": "Высокая",
++  "1385dbf1d12edecf": "Средняя",
++  "864a3c4e018e6a72": "Низкая",
++  "09ff3edb8ba6a089": "Не хватает базовых сравнений:",
++  "c7c132756263a3ca": "Самая дешёвая проверка:",
++  "28a95931a187e6b6": "Результат не соответствует ожидаемой форме. Исходные данные:",
++  "8899697905326c7f": "Вопрос для исследования",
++  "d6a50fa2a1287d73": "Что раскритиковать",
++  "ac7a8c4464d6f0f8": "Что исследовать? Укажите рамки и что должен решить хороший ответ.",
++  "76d48d16817ce45f": "Что раскритиковать? Оставьте пустым, чтобы оценить текущее состояние проекта.",
++  "ef604ce826a52538": "Не удалось запустить. Проверьте, доступен ли провайдер ветки.",
++  "17a49f61284b72b6": "Результаты можно читать, но это подключение не может запускать задачи.",
++  "8b5510c51c36576a": "Начать исследование",
++  "3f0484a432dd369c": "Начать критику",
++  "cdd2f205d8f3b9f9": "В этой ветке пока нет исследований. Результаты сохранятся здесь, когда вы откроете её снова.",
++  "b1adcc1500e6b00b": "В этой ветке пока нет критики. Результаты сохранятся здесь, когда вы откроете её снова.",
++  "828e9f7f9a47d49a": ["Результат сохранён ", ["time"]],
++  "5563b18884fed7e1": ["подзадач: ", ["count"]],
++  "e3f56802d7667317": "В работе. Ход выполнения виден и в ветке; можно закрыть это окно и вернуться позже.",
++  "04e34e5a8946923d": "Этот запуск завершился без сохранённого результата. Его сообщения есть в ветке.",
++  "383a32ce311eaaf0": [["min"], " – ", ["max"], " · шаги ", ["from"], " – ", ["to"]],
++  "5880701135d2e0ac": [["name"], " на общей оси шагов (запусков: ", ["count"], ")"],
++  "4edd412fbd00df52": "У этой ветки нет рабочей папки для чтения запусков.",
++  "f1f5794b0b2e62cf": "Найдите скалярные журналы (.csv, .tsv, .jsonl) для сравнения",
++  "f1a514c4070e3887": "Найти журналы запусков",
++  "8d1decc3cb49f950": "Подходящих скалярных журналов нет. Попробуйте имя папки запуска.",
++  "140c8750a390bd52": "Выберите до шести журналов. Метрики с одинаковым именем рисуются вместе на одной оси шагов.",
++  "43ad373615f72285": ["Загружено журналов: ", ["loaded"], " из ", ["total"]],
++  "91c02fa74a38e0b2": [
++    "метрик: ",
++    ["metrics"],
++    " · перезапусков: ",
++    ["restarts"],
++    " · конфигураций: ",
++    ["configs"],
++    " · контрольных точек: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "загружено только начало журнала",
++  "108be5bfa4be07f4": "В этих журналах пока нет числовых рядов.",
++  "c623c9d4e791bf39": "Глубокое исследование",
++  "5e44554e5275a937": "Критик",
++  "34a4cead43e778fb": "Обучающие запуски",
++  "ff536c002d8775c2": "Используйте обычное сочетание клавиш для вставки в поле заметок.",
++  "92e2b8d130494704": "Выделите текст в поле заметок и используйте обычное сочетание клавиш для копирования.",
++  "b6dcb2fa48656b5b": "Только в этом браузере",
++  "864bc45e0f32e2af": "Запишите мысль или вставьте то, что хотите сохранить.",
++  "7ce1df46c2c65a2d": "Локальное хранилище недоступно. Скопируйте заметки перед закрытием.",
++  "c28ca8b282ae2b58": "Сохранено локально",
++  "2a31cc0348bf33f1": "Копировать заметки",
++  "dd453a0d36748bad": "Не удалось скопировать название навыка.",
++  "ddc64ac45bcf6904": ["Копировать ", ["skill"]],
++  "56b74515b80d312a": "Поиск навыков",
++  "aae51be36d25446c": "Рекомендовано для этого проекта",
++  "4186b778525d3b19": "Доступные навыки",
++  "71d963d95c199da6": "Поиск навыков…",
++  "c37abb468bc8459c": "Подходящих навыков нет.",
++  "6f8429f2318d4c4e": "У этого провайдера здесь нет доступных навыков.",
++  "6cc82bde86a2de6c": "Навыки проекта",
++  "76eb6d4a062b92f5": "Блокнот",
++  "3804365f4e47e7ff": "Выберите провайдера, чтобы увидеть его навыки.",
++  "0d9623f0f93951c6": "Свернуть рабочую область",
++  "05fac5d02583f029": "Недавние действия",
++  "44b7c08477214aeb": "Запрос",
++  "ddf1401b513c827d": "Открыть запись",
++  "cb3dc639f8c24984": "Последний запуск",
++  "05cc69253c973f86": "Требуется ваш ответ",
++  "e6a26e148e451b3e": "Решение",
++  "a60d1dc88ea7ef30": "Результат",
++  "9f6c523d5c8281ea": "В процессе",
++  "2e16413e536035e5": ["Изменённые файлы · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Показать более ранние обновления (", ["count"], ")"],
++  "c48a155ed348724a": "Работа продолжается. Нового обзора пока нет.",
++  "f3d3d9890541d54b": ["Показаны загруженные события начиная с ", ["time"], "."],
++  "b18e3e588eda37c4": "Одобрено",
++  "f9a4396a1dff2daf": "Между этими пакетами не найдено явно указанных локальных зависимостей.",
++  "1693ab75b92cf0f7": "В этом рабочем процессе не найдено зависимостей между заданиями.",
++  "83df9ca305dc88d1": ["Узлы: ", ["count"], " · Связи: ", ["links"]],
++  "3a604c4f1d65364b": [" · Без связей: ", ["count"]],
++  "d87f14c8d9a1e099": "Обзор",
++  "4fb0df8685b13af1": "Найти узел",
++  "19515568dc49eeba": "Диаграмма зависимостей. Выберите узел, чтобы увидеть его связи.",
++  "298b6922353f0e4d": ["Связи (", ["count"], ")"],
++  "6428962d6baba201": "В загруженном источнике нет связей.",
++  "931ceeb630e6fe9e": "Зависит от",
++  "ece5581296a3067a": "Требуется для",
++  "7b0dbafae8194d6b": [
++    "Показано ",
++    ["shown"],
++    " из ",
++    ["total"],
++    " узлов. Выберите узел, чтобы изучить его связи."
++  ],
++  "4f5d268968806cc8": "Перетащите узел или переместите его клавишами со стрелками.",
++  "7733a0966bb554ca": ["Прочитано манифестов: ", ["count"]],
++  "aa31d7b96c666fd6": ["Ревизия ", ["revision"]],
++  "49ac87cca09b853e": "Некоторые исходные файлы пропущены или прочитаны лишь частично.",
++  "3bdda8dde2891120": "Не найдено пакетов с именем, которые удалось прочитать.",
++  "ba902732e8ebe058": "В этом рабочем процессе не найдено заданий, которые удалось прочитать.",
++  "36f04464a344e4cd": "Удалось прочитать только часть этого журнала.",
++  "3bb68d0256671334": "Чтение манифестов пакетов…",
++  "da0283a264f371af": "Пакеты рабочей области",
++  "d51ec44da700aa45": "Поиск диаграммы со связями…",
++  "6b67885706c30ef9": "Найти рабочий процесс, package.json или журнал метрик",
++  "2ef0267bd5152505": "Нет подходящих файлов поддерживаемых типов.",
++  "f6709876b351298a": "Закрыть поиск файлов",
++  "2d953f6a28ba58e5": "Выбрать файл",
++  "e222b54ff1eae569": "Выбирать источник автоматически",
++  "3f8be75de62f42e8": ["Совпадает с «", ["word"], "»"],
++  "3821eca83a8bf846": "Навык проекта",
++  "17633790e9ab99c7": "Поставщик ещё не сообщил об использовании контекста.",
++  "861d821b6f30ad27": [["used"], " — использовано токенов"],
++  "3fa4196fe691c4be": [["used"], " из ", ["capacity"], " токенов"],
++  "5ae1b29209dddc03": [["tokens"], " — осталось токенов"],
++  "88b58bdec674606b": "Ёмкость неизвестна",
++  "5279879db8e6f6ec": ["Автосжатие при достижении ", ["tokens"], " токенов"],
++  "ab10c4cdfe1b9035": "Сжатие контекста…",
++  "212bbcc5aa151dc6": ["Главная страница ", ["name"]],
++  "717cb7cf7af9b7e6": "Настроить панель",
++  "b35f3e01cce70c76": "Сбросить",
++  "869247bb98f5e773": "Открывать контекст на компьютере",
++  "284bf625b291d509": "Применить тему Black Squadron",
++  "f401c404eb513afd": "Не удалось применить тему."
+ }
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index afda93f8a..c1a6b7e0a 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -21262,7 +21262,6 @@
+   "5d79960ab601b701": "Välj kortkommando",
+   "2fbd421139ce3c29": "Gå tillbaka",
+   "c4828c33d09ed09c": "Gå framåt",
+-  "18600b36873c0a35": "T3 Code start",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -23289,5 +23288,203 @@
+   "66825eec862c9c1c": "Slå bara på det du vill prova. Du kan stänga av dem här senare.",
+   "454bb336dd9f898e": "Tillbaka",
+   "0cba1f5dd57f69fe": "Jag förstår",
+-  "7fb7ec3e37bcad13": "Det gick inte att spara. Försök igen."
++  "7fb7ec3e37bcad13": "Det gick inte att spara. Försök igen.",
++  "8c1e9eab4726fd83": "Planer",
++  "b8a0c02f35d8ca60": "Tester",
++  "63bca945aaf88c61": "Resultat",
++  "a0f313bfb6c253ec": "Filtrera aktivitet",
++  "cc61c0e08d01bcfe": "Alla",
++  "d7cf90dce629456e": "Kombinera filter",
++  "3a715cdd915d06c5": "Spela upp",
++  "addc7f3b72bc48c6": "Återställ vyn",
++  "59654829915877a1": [["visible"], " av ", ["total"], " aktiviteter"],
++  "3735799fa7261705": "Granska anrop",
++  "94d72955a4e79a2e": ["Anrop ", ["index"], " av ", ["count"]],
++  "9d35932925b4737b": "Kör tester",
++  "6d680bb6ae870bb0": "Kör bygge",
++  "53944bfd77186378": "Kör kontroller",
++  "8a967c800a13bac4": ["Kör ", ["action"]],
++  "05245960ba341f43": "Hitta filer",
++  "03d06bf1a4d8d0a2": "Sök i koden",
++  "a2786f9d562e6101": "Ingen registrerad aktivitet i den här körningen ännu.",
++  "6e12efad5db3f872": "Sätt ihop igen",
++  "23e191e35d1d90c0": "Ta isär",
++  "6c73949f088402b7": "Pausa uppspelning",
++  "b70c0807923bcd4f": "Dra för att rotera",
++  "1a7b3c715df9e765": "Följ aktivitet",
++  "3ace8ba8b389472d": "Väntar på aktivitet i tråden…",
++  "909a53cf84c01bb3": "Kartan visas när den här tråden har en registrerad körning.",
++  "2a4938364ca8e4ce": ["Körning ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "Simulerad uppspelning",
++  "3a5a0c1e6e7019a8": "Registrerad körning",
++  "0c3b83b773b0e0ca": "Agentkarta",
++  "f3b493e6861c276b": "Körning",
++  "1cd8f835bab931bb": "Plan",
++  "19b5de43dfdebc14": "Verktyg",
++  "191d679d77d4fa30": "Fil",
++  "8bcb2174415df170": "Resultat",
++  "ac281446acbaf885": ["Körning ", ["ordinal"]],
++  "9ae1c0a943d4be67": "Körningens utdata",
++  "ab7f345343d46446": "Att göra-lista",
++  "239e02315a53e240": "Meddelande",
++  "64db2672e6471a54": "Inga ytterligare detaljer i den inlästa posten.",
++  "85713031c2c61eb8": "Läser in hela posten…",
++  "410595675df3fad6": "Hela posten är inte tillgänglig.",
++  "cee46ae7b73c63e1": "Tredimensionell körningskarta. Dra eller använd piltangenterna för att rotera.",
++  "e968b80a38a09e77": ["Sedan ", ["time"]],
++  "8e0a0bf6d6c7d8e7": "Inget har registrerats i den här tråden än.",
++  "fb8a0e9fa2d3ab45": "Du är ikapp.",
++  "732f57ffb1cbffe8": "Markera som ikapp",
++  "a400c4040bb2a105": "Godkännande",
++  "f1e1dc74eb233c16": "Plan",
++  "720f25616c25c759": "Uppdatera mig",
++  "8a6100aad96222a6": "Arbetsbänk",
++  "92cac16fe1d501cd": "Nodens etikett",
++  "fb184d5ab1603ad0": "Återställ ändringar",
++  "0dce9324abeab5ba": [["min"], " till ", ["max"], " · punkter: ", ["count"]],
++  "8aeb99c86077e3ee": [" · omstarter: ", ["count"]],
++  "a6965af40ff24ee8": [["name"], " per steg"],
++  "ab4abecf34df9300": "steg",
++  "e2b6fe24740468d6": "Läser filen…",
++  "16b462401513dd1f": "Inga numeriska kolumner hittades i loggen.",
++  "1d818963497b9c49": "Exportera SVG",
++  "02a28eee18a546c7": "Den här tråden har ingen arbetsmapp att rita från.",
++  "508fd4e05d2bbf18": "Hitta en källfil",
++  "d5422365b22802bf": "Diagram",
++  "0a12fa2f5120f706": "Påståenden",
++  "098b9e2f07fce0ea": "Verifierat",
++  "e29071a021532451": "Motsagt",
++  "3960c60b8c00b206": "Overifierat",
++  "a43a8e102b000575": ["Säkerhet ", ["value"]],
++  "4f932403d45f9863": "Rangordnade idéer",
++  "623090ac3362ffcf": "Uppskattning",
++  "5ad8b51da8846e31": ["Förväntad nytta: ", ["payoff"]],
++  "a3218820ae8e5cd4": "Läst och verifierad",
++  "8065abb23705ed5e": "Inte verifierad",
++  "aed35a2f23f6ec4d": ["Granskade ", ["commit"], " med ändringar som inte är incheckade"],
++  "14483bbc88fb7985": ["Granskade ", ["commit"]],
++  "3cea00906d57234e": "Inga fynd som underlaget stöder.",
++  "b8a476b047eed214": "Hög",
++  "1385dbf1d12edecf": "Medel",
++  "864a3c4e018e6a72": "Låg",
++  "09ff3edb8ba6a089": "Saknade jämförelser:",
++  "c7c132756263a3ca": "Billigaste kontrollen:",
++  "28a95931a187e6b6": "Resultatet hade inte förväntad form. Råresultat:",
++  "8899697905326c7f": "Forskningsfråga",
++  "d6a50fa2a1287d73": "Vad som ska granskas",
++  "ac7a8c4464d6f0f8": "Vad ska undersökas? Ange omfattningen och vad ett bra svar avgör.",
++  "76d48d16817ce45f": "Vad ska granskas? Lämna tomt för att granska projektets nuvarande läge.",
++  "ef604ce826a52538": "Körningen kunde inte startas. Kontrollera att trådens leverantör är tillgänglig.",
++  "17a49f61284b72b6": "Du kan läsa resultat, men den här anslutningen kan inte starta körningar.",
++  "8b5510c51c36576a": "Starta undersökning",
++  "3f0484a432dd369c": "Starta granskning",
++  "cdd2f205d8f3b9f9": "Ingen undersökning i den här tråden än. Resultaten finns kvar här när du öppnar den igen.",
++  "b1adcc1500e6b00b": "Ingen granskning i den här tråden än. Resultaten finns kvar här när du öppnar den igen.",
++  "828e9f7f9a47d49a": ["Resultat sparat ", ["time"]],
++  "5563b18884fed7e1": ["deluppgifter: ", ["count"]],
++  "e3f56802d7667317": "Pågår. Förloppet syns även i tråden; du kan stänga detta och komma tillbaka.",
++  "04e34e5a8946923d": "Den här körningen slutade utan sparat resultat. Dess meddelanden finns i tråden.",
++  "383a32ce311eaaf0": [["min"], " till ", ["max"], " · steg ", ["from"], " till ", ["to"]],
++  "5880701135d2e0ac": [["name"], " på en gemensam stegaxel (körningar: ", ["count"], ")"],
++  "4edd412fbd00df52": "Den här tråden har ingen arbetsmapp att läsa körningar från.",
++  "f1f5794b0b2e62cf": "Hitta skalärloggar (.csv, .tsv, .jsonl) att jämföra",
++  "f1a514c4070e3887": "Hitta körningsloggar",
++  "8d1decc3cb49f950": "Inga skalärloggar matchar. Prova namnet på en körningsmapp.",
++  "140c8750a390bd52": "Välj upp till sex loggar. Mätvärden med samma namn ritas tillsammans på en stegaxel.",
++  "43ad373615f72285": ["Inlästa ", ["loaded"], " av ", ["total"], " loggar"],
++  "91c02fa74a38e0b2": [
++    "mätvärden: ",
++    ["metrics"],
++    " · omstarter: ",
++    ["restarts"],
++    " · konfigurationer: ",
++    ["configs"],
++    " · kontrollpunkter: ",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "bara början av loggen lästes in",
++  "108be5bfa4be07f4": "Inga numeriska serier i loggarna än.",
++  "c623c9d4e791bf39": "Djupundersökning",
++  "5e44554e5275a937": "Granskare",
++  "34a4cead43e778fb": "Träningskörningar",
++  "ff536c002d8775c2": "Använd ditt vanliga kortkommando för att klistra in i anteckningsfältet.",
++  "92e2b8d130494704": "Markera text i anteckningsfältet och använd ditt vanliga kortkommando för att kopiera.",
++  "b6dcb2fa48656b5b": "Bara i den här webbläsaren",
++  "864bc45e0f32e2af": "Skriv ner en tanke eller klistra in något du vill spara.",
++  "7ce1df46c2c65a2d": "Lokal lagring är inte tillgänglig. Kopiera dina anteckningar innan du stänger.",
++  "c28ca8b282ae2b58": "Sparat lokalt",
++  "2a31cc0348bf33f1": "Kopiera anteckningar",
++  "dd453a0d36748bad": "Det gick inte att kopiera färdighetens namn.",
++  "ddc64ac45bcf6904": ["Kopiera ", ["skill"]],
++  "56b74515b80d312a": "Sök färdigheter",
++  "aae51be36d25446c": "Föreslagna för det här projektet",
++  "4186b778525d3b19": "Tillgängliga färdigheter",
++  "71d963d95c199da6": "Söker efter färdigheter …",
++  "c37abb468bc8459c": "Inga matchande färdigheter.",
++  "6f8429f2318d4c4e": "Den här leverantören har inga tillgängliga färdigheter här.",
++  "6cc82bde86a2de6c": "Projektfärdigheter",
++  "76eb6d4a062b92f5": "Anteckningsblock",
++  "3804365f4e47e7ff": "Välj en leverantör för att se dess färdigheter.",
++  "0d9623f0f93951c6": "Fäll ihop arbetsytan",
++  "05fac5d02583f029": "Senaste aktivitet",
++  "44b7c08477214aeb": "Begäran",
++  "ddf1401b513c827d": "Visa posten",
++  "cb3dc639f8c24984": "Senaste körningen",
++  "05cc69253c973f86": "Behöver ditt svar",
++  "e6a26e148e451b3e": "Beslut",
++  "a60d1dc88ea7ef30": "Resultat",
++  "9f6c523d5c8281ea": "Pågår",
++  "2e16413e536035e5": ["Ändrade filer · ", ["count"]],
++  "5d80ee8f15dd2a26": ["Visa ", ["count"], " tidigare uppdateringar"],
++  "c48a155ed348724a": "Arbetet pågår. Det finns ingen ny sammanfattning ännu.",
++  "f3d3d9890541d54b": ["Visar inläst aktivitet från ", ["time"], "."],
++  "b18e3e588eda37c4": "Godkänt",
++  "f9a4396a1dff2daf": "Inga uttryckliga lokala beroenden hittades mellan dessa paket.",
++  "1693ab75b92cf0f7": "Inga beroenden mellan jobb hittades i det här arbetsflödet.",
++  "83df9ca305dc88d1": ["Noder: ", ["count"], " · Länkar: ", ["links"]],
++  "3a604c4f1d65364b": [" · Utan koppling: ", ["count"]],
++  "d87f14c8d9a1e099": "Översikt",
++  "4fb0df8685b13af1": "Hitta en nod",
++  "19515568dc49eeba": "Beroendediagram. Välj en nod för att se dess kopplingar.",
++  "298b6922353f0e4d": ["Kopplingar (", ["count"], ")"],
++  "6428962d6baba201": "Inga kopplingar i den inlästa källan.",
++  "931ceeb630e6fe9e": "Beror på",
++  "ece5581296a3067a": "Krävs av",
++  "7b0dbafae8194d6b": [
++    "Visar ",
++    ["shown"],
++    " av ",
++    ["total"],
++    " noder. Välj en nod för att utforska dess kopplingar."
++  ],
++  "4f5d268968806cc8": "Dra en nod eller använd piltangenterna för att flytta den.",
++  "7733a0966bb554ca": ["Lästa manifest: ", ["count"]],
++  "aa31d7b96c666fd6": ["Revision ", ["revision"]],
++  "49ac87cca09b853e": "Vissa källfiler utelämnades eller kunde bara läsas delvis.",
++  "3bdda8dde2891120": "Inga namngivna paket kunde läsas.",
++  "ba902732e8ebe058": "Inga jobb i det här arbetsflödet kunde läsas.",
++  "36f04464a344e4cd": "Bara en del av den här loggen kunde läsas.",
++  "3bb68d0256671334": "Läser paketmanifest…",
++  "da0283a264f371af": "Paket i arbetsytan",
++  "d51ec44da700aa45": "Letar efter ett diagram med kopplingar…",
++  "6b67885706c30ef9": "Hitta ett arbetsflöde, en package.json-fil eller en mätvärdeslogg",
++  "2ef0267bd5152505": "Inga matchande filer med format som stöds.",
++  "f6709876b351298a": "Stäng filsökningen",
++  "2d953f6a28ba58e5": "Välj fil",
++  "e222b54ff1eae569": "Välj källa automatiskt",
++  "3f8be75de62f42e8": ["Matchar ”", ["word"], "”"],
++  "3821eca83a8bf846": "Projektfärdighet",
++  "17633790e9ab99c7": "Leverantören har ännu inte rapporterat kontextanvändningen.",
++  "861d821b6f30ad27": [["used"], " token använda"],
++  "3fa4196fe691c4be": [["used"], " av ", ["capacity"], " token"],
++  "5ae1b29209dddc03": [["tokens"], " token kvar"],
++  "88b58bdec674606b": "Okänd kapacitet",
++  "5279879db8e6f6ec": ["Komprimera automatiskt vid ", ["tokens"], " token"],
++  "ab10c4cdfe1b9035": "Komprimerar kontext…",
++  "212bbcc5aa151dc6": ["Startsida för ", ["name"]],
++  "717cb7cf7af9b7e6": "Anpassa fältet",
++  "b35f3e01cce70c76": "Återställ",
++  "869247bb98f5e773": "Öppna kontext på datorn",
++  "284bf625b291d509": "Använd temat Black Squadron",
++  "f401c404eb513afd": "Det gick inte att använda temat."
+ }
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index f81b15b52..b7dc6be27 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -19960,7 +19960,6 @@
+   "5d79960ab601b701": "选择快捷键",
+   "2fbd421139ce3c29": "后退",
+   "c4828c33d09ed09c": "前进",
+-  "18600b36873c0a35": "T3 Code 首页",
+   "aba2fe3ecdb4e1ed": [
+     [
+       "count",
+@@ -21854,5 +21853,197 @@
+   "66825eec862c9c1c": "只开启你想尝试的功能。之后可以随时在这里关闭。",
+   "454bb336dd9f898e": "返回",
+   "0cba1f5dd57f69fe": "我明白了",
+-  "7fb7ec3e37bcad13": "无法保存，请重试。"
++  "7fb7ec3e37bcad13": "无法保存，请重试。",
++  "8c1e9eab4726fd83": "计划",
++  "b8a0c02f35d8ca60": "测试",
++  "63bca945aaf88c61": "结果",
++  "a0f313bfb6c253ec": "筛选活动",
++  "cc61c0e08d01bcfe": "全部",
++  "d7cf90dce629456e": "组合筛选条件",
++  "3a715cdd915d06c5": "回放",
++  "addc7f3b72bc48c6": "重置视图",
++  "59654829915877a1": ["显示 ", ["visible"], " 项活动（共 ", ["total"], " 项）"],
++  "3735799fa7261705": "查看调用详情",
++  "94d72955a4e79a2e": ["第 ", ["index"], " 次调用（共 ", ["count"], " 次）"],
++  "9d35932925b4737b": "运行测试",
++  "6d680bb6ae870bb0": "运行构建",
++  "53944bfd77186378": "运行检查",
++  "8a967c800a13bac4": ["运行", ["action"]],
++  "05245960ba341f43": "查找文件",
++  "03d06bf1a4d8d0a2": "搜索代码",
++  "a2786f9d562e6101": "此运行尚无记录的活动。",
++  "6e12efad5db3f872": "重新组装",
++  "23e191e35d1d90c0": "拆开",
++  "6c73949f088402b7": "暂停回放",
++  "b70c0807923bcd4f": "拖动以旋转",
++  "1a7b3c715df9e765": "跟随活动",
++  "3ace8ba8b389472d": "等待会话活动…",
++  "909a53cf84c01bb3": "此会话有已记录的运行后，地图将显示在这里。",
++  "2a4938364ca8e4ce": ["运行 ", ["ordinal"], " · ", ["status"]],
++  "ad9dd6d1cb43c156": "模拟回放",
++  "3a5a0c1e6e7019a8": "已记录的运行",
++  "0c3b83b773b0e0ca": "代理地图",
++  "f3b493e6861c276b": "运行",
++  "1cd8f835bab931bb": "计划",
++  "19b5de43dfdebc14": "工具",
++  "191d679d77d4fa30": "文件",
++  "8bcb2174415df170": "结果",
++  "ac281446acbaf885": ["运行 ", ["ordinal"]],
++  "9ae1c0a943d4be67": "运行输出",
++  "ab7f345343d46446": "待办事项列表",
++  "239e02315a53e240": "消息",
++  "64db2672e6471a54": "已加载的记录中没有更多详细信息。",
++  "85713031c2c61eb8": "正在加载完整记录…",
++  "410595675df3fad6": "完整记录不可用。",
++  "cee46ae7b73c63e1": "运行的三维地图。拖动或使用方向键旋转。",
++  "e968b80a38a09e77": ["自 ", ["time"], " 以来"],
++  "8e0a0bf6d6c7d8e7": "此会话尚无记录。",
++  "fb8a0e9fa2d3ab45": "你已了解全部最新进展。",
++  "732f57ffb1cbffe8": "标记为已了解",
++  "a400c4040bb2a105": "审批",
++  "f1e1dc74eb233c16": "计划",
++  "720f25616c25c759": "帮我跟上进度",
++  "8a6100aad96222a6": "工作台",
++  "92cac16fe1d501cd": "节点标签",
++  "fb184d5ab1603ad0": "重置编辑",
++  "0dce9324abeab5ba": [["min"], " 至 ", ["max"], " · 数据点：", ["count"]],
++  "8aeb99c86077e3ee": [" · 重启：", ["count"]],
++  "a6965af40ff24ee8": ["按步骤的 ", ["name"]],
++  "ab4abecf34df9300": "步骤",
++  "e2b6fe24740468d6": "正在读取文件…",
++  "16b462401513dd1f": "此日志中未找到数值列。",
++  "1d818963497b9c49": "导出 SVG",
++  "02a28eee18a546c7": "此会话没有可用于绘图的工作区文件夹。",
++  "508fd4e05d2bbf18": "查找源文件",
++  "d5422365b22802bf": "图表",
++  "0a12fa2f5120f706": "论断",
++  "098b9e2f07fce0ea": "已验证",
++  "e29071a021532451": "存在矛盾",
++  "3960c60b8c00b206": "未验证",
++  "a43a8e102b000575": ["置信度 ", ["value"]],
++  "4f932403d45f9863": "排序后的想法",
++  "623090ac3362ffcf": "估计",
++  "5ad8b51da8846e31": ["预期收益：", ["payoff"]],
++  "a3218820ae8e5cd4": "已阅读并验证",
++  "8065abb23705ed5e": "未验证",
++  "aed35a2f23f6ec4d": ["已审查 ", ["commit"], "（含未提交的更改）"],
++  "14483bbc88fb7985": ["已审查 ", ["commit"]],
++  "3cea00906d57234e": "没有证据支持的发现。",
++  "b8a476b047eed214": "高",
++  "1385dbf1d12edecf": "中",
++  "864a3c4e018e6a72": "低",
++  "09ff3edb8ba6a089": "缺少的基线：",
++  "c7c132756263a3ca": "最低成本的验证：",
++  "28a95931a187e6b6": "结果与预期格式不符。原始结果：",
++  "8899697905326c7f": "研究问题",
++  "d6a50fa2a1287d73": "要评审的内容",
++  "ac7a8c4464d6f0f8": "要研究什么？写明范围，以及一个好答案要回答的决策。",
++  "76d48d16817ce45f": "要评审什么？留空则评审项目的当前状态。",
++  "ef604ce826a52538": "无法开始运行。请检查此会话的提供方是否可用。",
++  "17a49f61284b72b6": "你可以查看结果，但此连接无法启动运行。",
++  "8b5510c51c36576a": "开始研究",
++  "3f0484a432dd369c": "开始评审",
++  "cdd2f205d8f3b9f9": "此会话中还没有研究。重新打开时结果会保留在这里。",
++  "b1adcc1500e6b00b": "此会话中还没有评审。重新打开时结果会保留在这里。",
++  "828e9f7f9a47d49a": ["结果已保存 ", ["time"]],
++  "5563b18884fed7e1": ["子任务：", ["count"]],
++  "e3f56802d7667317": "进行中。进度也会显示在会话中；你可以先关闭，稍后再回来。",
++  "04e34e5a8946923d": "此运行结束时没有保存结果。相关消息在会话中。",
++  "383a32ce311eaaf0": [["min"], " 至 ", ["max"], " · 步骤 ", ["from"], " 至 ", ["to"]],
++  "5880701135d2e0ac": ["共享步骤轴上的 ", ["name"], "（运行：", ["count"], "）"],
++  "4edd412fbd00df52": "此会话没有可读取运行记录的工作区文件夹。",
++  "f1f5794b0b2e62cf": "查找要比较的标量日志（.csv、.tsv、.jsonl）",
++  "f1a514c4070e3887": "查找运行日志",
++  "8d1decc3cb49f950": "没有匹配的标量日志。试试运行文件夹的名称。",
++  "140c8750a390bd52": "最多选择六个日志。同名指标会画在同一条步骤轴上。",
++  "43ad373615f72285": ["已加载 ", ["loaded"], " / ", ["total"], " 个日志"],
++  "91c02fa74a38e0b2": [
++    "指标：",
++    ["metrics"],
++    " · 重启：",
++    ["restarts"],
++    " · 配置：",
++    ["configs"],
++    " · 检查点：",
++    ["checkpoints"]
++  ],
++  "f5c4066cc22e32c2": "仅加载了此日志的开头部分",
++  "108be5bfa4be07f4": "这些日志中还没有数值序列。",
++  "c623c9d4e791bf39": "深度研究",
++  "5e44554e5275a937": "评审",
++  "34a4cead43e778fb": "训练运行",
++  "ff536c002d8775c2": "请在笔记栏中使用常用的粘贴快捷键。",
++  "92e2b8d130494704": "请在笔记栏中选中文本，再使用常用的复制快捷键。",
++  "b6dcb2fa48656b5b": "仅保存在此浏览器",
++  "864bc45e0f32e2af": "记下你的想法，或粘贴想保留的内容。",
++  "7ce1df46c2c65a2d": "本地存储不可用。请在关闭前复制笔记。",
++  "c28ca8b282ae2b58": "已保存到本地",
++  "2a31cc0348bf33f1": "复制笔记",
++  "dd453a0d36748bad": "无法复制技能名称。",
++  "ddc64ac45bcf6904": ["复制 ", ["skill"]],
++  "56b74515b80d312a": "搜索技能",
++  "aae51be36d25446c": "为此项目推荐",
++  "4186b778525d3b19": "可用技能",
++  "71d963d95c199da6": "正在扫描技能…",
++  "c37abb468bc8459c": "没有匹配的技能。",
++  "6f8429f2318d4c4e": "此提供方在这里没有可用的技能。",
++  "6cc82bde86a2de6c": "项目技能",
++  "76eb6d4a062b92f5": "便笺",
++  "3804365f4e47e7ff": "选择提供方以查看其技能。",
++  "0d9623f0f93951c6": "收起工作台",
++  "05fac5d02583f029": "近期活动",
++  "44b7c08477214aeb": "请求",
++  "ddf1401b513c827d": "查看记录",
++  "cb3dc639f8c24984": "最近一次运行",
++  "05cc69253c973f86": "等待你回答",
++  "e6a26e148e451b3e": "决定",
++  "a60d1dc88ea7ef30": "结果",
++  "9f6c523d5c8281ea": "进行中",
++  "2e16413e536035e5": ["已更改的文件 · ", ["count"]],
++  "5d80ee8f15dd2a26": ["显示更早的 ", ["count"], " 条更新"],
++  "c48a155ed348724a": "工作正在进行，暂时没有新的摘要。",
++  "f3d3d9890541d54b": ["正在显示从 ", ["time"], " 起已加载的活动。"],
++  "b18e3e588eda37c4": "已批准",
++  "f9a4396a1dff2daf": "未发现这些软件包之间存在显式声明的本地依赖关系。",
++  "1693ab75b92cf0f7": "未在此工作流中找到作业之间的依赖关系。",
++  "83df9ca305dc88d1": ["节点：", ["count"], " · 连线：", ["links"]],
++  "3a604c4f1d65364b": [" · 未连接：", ["count"]],
++  "d87f14c8d9a1e099": "概览",
++  "4fb0df8685b13af1": "查找节点",
++  "19515568dc49eeba": "依赖关系图。选择节点可查看其连接。",
++  "298b6922353f0e4d": ["连接（", ["count"], "）"],
++  "6428962d6baba201": "已加载的来源中没有连接。",
++  "931ceeb630e6fe9e": "依赖于",
++  "ece5581296a3067a": "被以下节点依赖",
++  "7b0dbafae8194d6b": ["正在显示 ", ["shown"], "/", ["total"], " 个节点。选择节点可查看其连接。"],
++  "4f5d268968806cc8": "拖动节点或使用方向键移动节点。",
++  "7733a0966bb554ca": ["已读取的清单：", ["count"]],
++  "aa31d7b96c666fd6": ["修订版本 ", ["revision"]],
++  "49ac87cca09b853e": "部分源文件已跳过或只能读取一部分。",
++  "3bdda8dde2891120": "未找到可读取的具名软件包。",
++  "ba902732e8ebe058": "未在此工作流中找到可读取的作业。",
++  "36f04464a344e4cd": "此日志只能读取一部分。",
++  "3bb68d0256671334": "正在读取软件包清单…",
++  "da0283a264f371af": "工作区软件包",
++  "d51ec44da700aa45": "正在查找包含连接的图…",
++  "6b67885706c30ef9": "查找工作流、package.json 或指标日志",
++  "2ef0267bd5152505": "没有匹配的受支持文件。",
++  "f6709876b351298a": "关闭文件搜索",
++  "2d953f6a28ba58e5": "选择文件",
++  "e222b54ff1eae569": "自动选择来源",
++  "3f8be75de62f42e8": ["匹配“", ["word"], "”"],
++  "3821eca83a8bf846": "项目技能",
++  "17633790e9ab99c7": "提供商尚未报告上下文用量。",
++  "861d821b6f30ad27": [["used"], " 个令牌已使用"],
++  "3fa4196fe691c4be": [["used"], "/", ["capacity"], " 个令牌"],
++  "5ae1b29209dddc03": [["tokens"], " 个令牌剩余"],
++  "88b58bdec674606b": "容量未知",
++  "5279879db8e6f6ec": ["达到 ", ["tokens"], " 个令牌时自动压缩"],
++  "ab10c4cdfe1b9035": "正在压缩上下文…",
++  "212bbcc5aa151dc6": [["name"], " 主页"],
++  "717cb7cf7af9b7e6": "自定义工具栏",
++  "b35f3e01cce70c76": "重置",
++  "869247bb98f5e773": "在桌面端打开上下文",
++  "284bf625b291d509": "使用 Black Squadron 主题",
++  "f401c404eb513afd": "无法应用主题。"
+ }
+diff --git a/apps/web/src/index.css b/apps/web/src/index.css
+index 9d88a85a6..e826ba18b 100644
+--- a/apps/web/src/index.css
++++ b/apps/web/src/index.css
+@@ -190,6 +190,16 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
+ }
+ 
+ @theme inline {
++  --color-workbench-paper: light-dark(#f8f7f3, #0c0c0f);
++  --color-workbench-ink: light-dark(#232326, #f4f3ef);
++  --color-workbench-rule: light-dark(#d7d6d3, #303036);
++  --color-workbench-secondary: light-dark(#585860, #b1b1ba);
++  --color-workbench-hover: light-dark(#efeee9, #19191e);
++  --color-workbench-selected: light-dark(#ffe5ea, #360c16);
++  --color-workbench-focus: light-dark(#af092a, #ff5267);
++  --color-workbench-beam: light-dark(#c70c2f, #ff183a);
++  --color-workbench-failure: light-dark(#93112d, #ff8998);
++
+   /* Two steps below Tailwind's text-xs (12px) for dense UI: metadata rows,
+      badges, counters, keyboard hints and diagnostics tables. 2xs is 11px,
+      3xs is 10px. Provider icon overlays use 4xs (8px) and 5xs (7px) to fit
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index 4ebff8349..fa95346e1 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -381,7 +381,7 @@ function bootstrapTitlePlugin(): Plugin {
+         hostedAppChannel: configuredHostedAppChannel,
+         development,
+       });
+-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
++      const title = formatAppDisplayName({ baseName: "Black Squadron", stageLabel });
+       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+     },
+   };
+diff --git a/packages/client-runtime/src/operations/commands.ts b/packages/client-runtime/src/operations/commands.ts
+index 2c5a298f3..bf4221ca3 100644
+--- a/packages/client-runtime/src/operations/commands.ts
++++ b/packages/client-runtime/src/operations/commands.ts
+@@ -145,6 +145,11 @@ export interface UnsnoozeThreadInput extends ThreadCommandInput {
+   readonly reason: "user";
+ }
+ 
++export interface AcknowledgeThreadCatchUpInput extends ThreadCommandInput {
++  /** The newest activity the user read, so a later arrival stays unread. */
++  readonly caughtUpAt: string;
++}
++
+ export interface VisitThreadInput extends ThreadCommandInput {
+   readonly visitedAt: string;
+   /** Counts toward search frecency; `searchQuery` is the palette query that picked it. */
+@@ -236,6 +241,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
+   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+   /** Start a new provider session; needs the server's `freshContext` capability. */
+   readonly freshContext?: boolean;
++  /** Asks the run for its result as data matching this JSON Schema. */
++  readonly outputSchema?: Readonly<Record<string, import("effect/Schema").Json>>;
+   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
+   readonly resendAfterSocketLoss?: boolean;
+   /**
+@@ -770,6 +777,17 @@ export const visitThread = Effect.fn("EnvironmentCommands.visitThread")(function
+   });
+ });
+ 
++export const acknowledgeThreadCatchUp = Effect.fn("EnvironmentCommands.acknowledgeThreadCatchUp")(
++  function* (input: AcknowledgeThreadCatchUpInput) {
++    return yield* dispatch({
++      type: "thread.catch-up.acknowledge",
++      commandId: yield* allocateCommandId(input),
++      threadId: input.threadId,
++      caughtUpAt: input.caughtUpAt,
++    });
++  },
++);
++
+ export const markThreadUnread = Effect.fn("EnvironmentCommands.markThreadUnread")(function* (
+   input: MarkThreadUnreadInput,
+ ) {
+@@ -976,6 +994,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+           ? {}
+           : { sourcePlanRef: input.sourceProposedPlan }),
+         ...(input.freshContext ? { freshContext: true } : {}),
++        ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+         dispatchMode: { type: "start_immediately" },
+       },
+       resend,
+@@ -1007,6 +1026,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
+         ? {}
+         : { sourcePlanRef: input.sourceProposedPlan }),
+       ...(input.freshContext ? { freshContext: true } : {}),
++      ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
+       dispatchMode,
+     },
+diff --git a/packages/client-runtime/src/state/orchestrationV2Projection.ts b/packages/client-runtime/src/state/orchestrationV2Projection.ts
+index f288b1ecf..a96bbd348 100644
+--- a/packages/client-runtime/src/state/orchestrationV2Projection.ts
++++ b/packages/client-runtime/src/state/orchestrationV2Projection.ts
+@@ -374,6 +374,7 @@ export function applyOrchestrationV2ProjectionEvent(
+     case "thread.visited":
+     case "thread.tags-updated":
+     case "thread.tool-overrides-updated":
++    case "thread.caught-up":
+     case "thread.marked-unread":
+       return { ...projection, thread: event.payload };
+     case "thread.visit-recorded":
+diff --git a/packages/client-runtime/src/state/threadCommands.ts b/packages/client-runtime/src/state/threadCommands.ts
+index 5080c55e9..b188afece 100644
+--- a/packages/client-runtime/src/state/threadCommands.ts
++++ b/packages/client-runtime/src/state/threadCommands.ts
+@@ -74,6 +74,7 @@ import {
+   updateThreadMetadata,
+   withCommandDispatch,
+   visitThread,
++  acknowledgeThreadCatchUp,
+   watchThreadPullRequest,
+ } from "../operations/commands.ts";
+ import { connectionProjectionPhase } from "../connection/model.ts";
+@@ -368,6 +369,12 @@ export function createThreadEnvironmentAtoms<R, E>(
+       scheduler,
+       concurrency,
+     }),
++    acknowledgeCatchUp: createEnvironmentCommand(runtime, {
++      label: "environment-data:commands:thread:acknowledge-catch-up",
++      execute: acknowledgeThreadCatchUp,
++      scheduler,
++      concurrency,
++    }),
+     markUnread: createEnvironmentCommand(runtime, {
+       label: "environment-data:commands:thread:mark-unread",
+       execute: markThreadUnread,
+diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
+index 7e41358c8..140217580 100644
+--- a/packages/contracts/src/orchestrationV2.ts
++++ b/packages/contracts/src/orchestrationV2.ts
+@@ -632,6 +632,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
+   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
+   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
++  /** When the user last acknowledged a catch-up summary. Absent reads as never. */
++  caughtUpAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+@@ -2447,6 +2449,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
+       "thread.active-reordered",
+       "thread.tags-updated",
+       "thread.tool-overrides-updated",
++      "thread.caught-up",
+       "thread.visited",
+       "thread.marked-unread",
+       "thread.metadata-updated",
+@@ -3036,6 +3039,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
+   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
++  caughtUpAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
+     Schema.withDecodingDefault(Effect.succeed(null)),
+@@ -3325,6 +3329,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
+       "thread.active-reordered",
+       "thread.tags-updated",
+       "thread.tool-overrides-updated",
++      "thread.caught-up",
+       "thread.visited",
+       "thread.marked-unread",
+       "thread.pull-request-synced",
+@@ -3592,6 +3597,12 @@ export const OrchestrationV2Command = Schema.Union([
+     threadId: ThreadId,
+     enabled: Schema.Boolean,
+   }),
++  Schema.Struct({
++    type: Schema.Literal("thread.catch-up.acknowledge"),
++    commandId: CommandId,
++    threadId: ThreadId,
++    caughtUpAt: IsoDateTime,
++  }),
+   Schema.Struct({
+     type: Schema.Literal("thread.pin"),
+     commandId: CommandId,
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index c187e292f..e83def0cd 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -1533,6 +1533,9 @@ importers:
+       tailwind-merge:
+         specifier: ^3.4.0
+         version: 3.6.0
++      three:
++        specifier: 0.180.0
++        version: 0.180.0
+       tiff:
+         specifier: 7.1.3
+         version: 7.1.3
+@@ -1579,6 +1582,9 @@ importers:
+       '@types/sql.js':
+         specifier: 1.4.11
+         version: 1.4.11
++      '@types/three':
++        specifier: 0.180.0
++        version: 0.180.0
+       '@types/use-sync-external-store':
+         specifier: ^0.0.6
+         version: 0.0.6
