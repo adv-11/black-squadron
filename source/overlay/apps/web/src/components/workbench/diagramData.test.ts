@@ -6,6 +6,7 @@ import {
   parseScalars,
   parseWorkflow,
 } from "./diagramData";
+import { compareSettings, configSettings, pairMetric, readTrainingLog } from "./trainingComparison";
 
 describe("parseWorkflow", () => {
   it("reads every documented form of needs and ignores step lists", () => {
@@ -97,6 +98,42 @@ describe("parseScalars", () => {
         ],
         restarts: [],
       },
+    ]);
+  });
+});
+
+describe("run comparison", () => {
+  it("uses exact samples in the visible segment and discards partial records", () => {
+    const baseline = readTrainingLog({
+      path: "baseline.csv",
+      contents:
+        'step,note,reward,seed\n0,"early, recorded",0,7\n10,,4,7\n15,,5,7\n0,"restart\ncheckpoint",,7\n5,,1,7\n10,,3,7\n15,,4',
+      truncated: true,
+    });
+    const candidate = readTrainingLog({
+      path: "candidate.jsonl",
+      contents:
+        '{"step": 5, "reward": 2, "seed": 19}\n{"step": 10, "reward": 7}\n{"step": 15, "reward": 8}\n{"step": null, "reward": 99}',
+      truncated: false,
+    });
+    expect(pairMetric(baseline, candidate, "reward")).toMatchObject({
+      comparable: true,
+      paired: [
+        [5, 1, 2],
+        [10, 3, 7],
+      ],
+      restarted: true,
+      truncated: true,
+    });
+    expect(pairMetric({ ...baseline, stepKey: null }, candidate, "reward").paired).toEqual([]);
+    const selectedConfig = configSettings({
+      path: "config.yaml",
+      contents: "training:\n  seed: 7\n  learning_rate: 3.0e-4\n",
+      truncated: false,
+    });
+    expect(compareSettings(baseline, candidate, undefined, selectedConfig)).toEqual([
+      { key: "seed", baseline: "7", candidate: null },
+      { key: "learning_rate", baseline: undefined, candidate: "0.0003" },
     ]);
   });
 });

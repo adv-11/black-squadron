@@ -160,7 +160,7 @@ index bc6cbf17f..addeb1b3a 100644
      case "thread.visit-recorded":
      case "thread.marked-unread":
 diff --git a/apps/web/index.html b/apps/web/index.html
-index 7f8be6fa9..6bec81be7 100644
+index 7f8be6fa9..d16d0ce75 100644
 --- a/apps/web/index.html
 +++ b/apps/web/index.html
 @@ -7,8 +7,7 @@
@@ -178,15 +178,15 @@ index 7f8be6fa9..6bec81be7 100644
      </script>
      <!-- vite.config.ts stamps the web build's channel into this title. -->
 -    <title>T3 Code</title>
-+    <title>Black Squadron</title>
++    <title>Black Squadron 1</title>
    </head>
    <body>
      <div id="root">
        <div id="boot-shell">
 -        <div id="boot-shell-card" aria-label="T3 Code splash screen">
 -          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
-+        <div id="boot-shell-card" aria-label="Black Squadron splash screen">
-+          <img id="boot-shell-logo" src="/squadron.svg" alt="Black Squadron" />
++        <div id="boot-shell-card" aria-label="Black Squadron 1 splash screen">
++          <img id="boot-shell-logo" src="/squadron.svg" alt="Black Squadron 1" />
            <p id="boot-shell-progress" role="status" aria-live="polite"></p>
          </div>
        </div>
@@ -211,7 +211,7 @@ index 6e9a7db63..9a77e356f 100644
      "@vercel/config": "^0.3.0",
      "@vitejs/plugin-react": "^6.1.2",
 diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
-index 26d1c2e0d..2eebad148 100644
+index 26d1c2e0d..70e987715 100644
 --- a/apps/web/public/manifest.webmanifest
 +++ b/apps/web/public/manifest.webmanifest
 @@ -1,7 +1,7 @@
@@ -219,8 +219,8 @@ index 26d1c2e0d..2eebad148 100644
    "id": "/",
 -  "name": "T3 Code",
 -  "short_name": "T3 Code",
-+  "name": "Black Squadron",
-+  "short_name": "Black Squadron",
++  "name": "Black Squadron 1",
++  "short_name": "Black Squadron 1",
    "start_url": "/",
    "scope": "/",
    "display": "standalone",
@@ -254,7 +254,7 @@ index 26d1c2e0d..2eebad148 100644
      }
    ]
 diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
-index bf5b76f0d..99f1e97cc 100644
+index bf5b76f0d..ff9e3c611 100644
 --- a/apps/web/src/branding.ts
 +++ b/apps/web/src/branding.ts
 @@ -19,16 +19,17 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
@@ -262,7 +262,7 @@ index bf5b76f0d..99f1e97cc 100644
    hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
  export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
 -export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
-+export const APP_BASE_NAME = "Black Squadron";
++export const APP_BASE_NAME = "Black Squadron 1";
  export const APP_STAGE_LABEL =
    injectedDesktopAppBranding?.stageLabel ??
    resolveWebAppStageLabel({
@@ -280,18 +280,19 @@ index bf5b76f0d..99f1e97cc 100644
  export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
  // Redirects to the App Store or Google Play to match the phone that opens it.
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index dae338a89..921d6f25d 100644
+index dae338a89..fc1f628c6 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -364,6 +364,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+@@ -364,6 +364,8 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
  import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
  import { resolveScrollToEndClearance } from "./composerFooterLayout";
  import { ChatHeader } from "./chat/ChatHeader";
++import { FocusSlot } from "./workbench/FocusSlot";
 +import { Workbench } from "./workbench/Workbench";
  import { useSideChat } from "./chat/useSideChat";
  import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
  import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
-@@ -4060,6 +4061,21 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4060,6 +4062,21 @@ export default function ChatView(props: ChatViewProps) {
            </header>
          )}
  
@@ -313,6 +314,27 @@ index dae338a89..921d6f25d 100644
          <div className="relative flex min-h-0 min-w-0 flex-1">
            <ThreadFindCanvas
              findOptions={{
+@@ -4288,6 +4305,20 @@ export default function ChatView(props: ChatViewProps) {
+                     }
+                   >
+                     <ChildThreadApprovals threadRef={activeThreadRef} />
++                    {isServerThread &&
++                      activeThreadRef &&
++                      activeLatestRun &&
++                      !activePendingApproval &&
++                      !activePendingUserInput &&
++                      !activeEnvironmentUnavailable &&
++                      !isProviderSubagent && (
++                        <FocusSlot
++                          key={activeLatestRun.runId}
++                          threadRef={activeThreadRef}
++                          runId={activeLatestRun.runId}
++                          simulated={activeProviderInstanceId === "devReplay"}
++                        />
++                      )}
+                     <div className="relative">
+                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
+                         <ComposerSurface.Host
 diff --git a/apps/web/src/components/T3AppIcon.tsx b/apps/web/src/components/T3AppIcon.tsx
 index 7e3ebef56..95b590aa5 100644
 --- a/apps/web/src/components/T3AppIcon.tsx
@@ -327,13 +349,13 @@ index 7e3ebef56..95b590aa5 100644
 +  return <AppWindowIcon className={props.className} aria-hidden="true" />;
  }
 diff --git a/apps/web/src/components/T3Wordmark.tsx b/apps/web/src/components/T3Wordmark.tsx
-index d0882a5dd..bb3d50867 100644
+index d0882a5dd..e67d63206 100644
 --- a/apps/web/src/components/T3Wordmark.tsx
 +++ b/apps/web/src/components/T3Wordmark.tsx
 @@ -1,12 +1,21 @@
  import type { SVGProps } from "react";
  
-+export const SQUADRON_BRAND_NAME = "Black Squadron";
++export const SQUADRON_BRAND_NAME = "Black Squadron 1";
 +
  export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
    return (
@@ -533,7 +555,7 @@ index 987c4c09a..56ae5aa13 100644
          {context ? <span className="text-sm">{context}</span> : null}
        </div>
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 91ab26285..b157a0aa0 100644
+index 91ab26285..8fdaa234c 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
 @@ -21458,7 +21458,6 @@
@@ -544,7 +566,7 @@ index 91ab26285..b157a0aa0 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -23523,5 +23522,203 @@
+@@ -23523,5 +23522,296 @@
    "66825eec862c9c1c": "Schalte nur ein, was du ausprobieren möchtest. Du kannst alles hier später wieder ausschalten.",
    "454bb336dd9f898e": "Zurück",
    "0cba1f5dd57f69fe": "Verstanden",
@@ -648,7 +670,6 @@ index 91ab26285..b157a0aa0 100644
 +  "383a32ce311eaaf0": [["min"], " bis ", ["max"], " · Schritte ", ["from"], " bis ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " auf gemeinsamer Schrittachse (Läufe: ", ["count"], ")"],
 +  "4edd412fbd00df52": "Dieser Thread hat keinen Workspace-Ordner, aus dem Läufe gelesen werden können.",
-+  "f1f5794b0b2e62cf": "Skalare Logs (.csv, .tsv, .jsonl) zum Vergleichen suchen",
 +  "f1a514c4070e3887": "Lauf-Logs suchen",
 +  "8d1decc3cb49f950": "Keine passenden skalaren Logs. Versuche den Namen eines Lauf-Ordners.",
 +  "140c8750a390bd52": "Wähle bis zu sechs Logs. Metriken mit gleichem Namen werden auf einer Schrittachse zusammen gezeichnet.",
@@ -738,7 +759,6 @@ index 91ab26285..b157a0aa0 100644
 +  "17633790e9ab99c7": "Der Anbieter hat noch keine Angaben zur Kontextnutzung gemeldet.",
 +  "861d821b6f30ad27": [["used"], " Tokens verwendet"],
 +  "3fa4196fe691c4be": [["used"], " von ", ["capacity"], " Tokens"],
-+  "5ae1b29209dddc03": [["tokens"], " Tokens übrig"],
 +  "88b58bdec674606b": "Kapazität unbekannt",
 +  "5279879db8e6f6ec": ["Bei ", ["tokens"], " Tokens automatisch komprimieren"],
 +  "ab10c4cdfe1b9035": "Kontext wird komprimiert …",
@@ -747,10 +767,105 @@ index 91ab26285..b157a0aa0 100644
 +  "b35f3e01cce70c76": "Zurücksetzen",
 +  "869247bb98f5e773": "Kontext am Desktop öffnen",
 +  "284bf625b291d509": "Black Squadron-Design verwenden",
-+  "f401c404eb513afd": "Design konnte nicht angewendet werden."
++  "f401c404eb513afd": "Design konnte nicht angewendet werden.",
++  "9e4c81549edced4c": "Zur Live-Ansicht zurück",
++  "1a28c94d22ffa632": "Wiedergabe beenden",
++  "d86f0a718928dfd3": "Testbefehl fehlgeschlagen",
++  "11d1bcee559817f3": "Prüfung fehlgeschlagen",
++  "8f441a6d749b324d": "Build fehlgeschlagen",
++  "b2426053f6d4031e": "Ausblenden rückgängig machen",
++  "61cb4cc74afdeddd": ["Exitcode ", ["code"]],
++  "4b4347a583a51a97": "Handlungsbedarf",
++  "9df697d5f989cd8f": "Dieses Projekt",
++  "0fb8f50290529fe7": "Projekt oder Thread suchen",
++  "8bf3cbc32c037854": "Keine offenen Anfragen.",
++  "1540ffbf659dfe1f": "Keine passenden Threads.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Schreibgeschützte Wiedergabe",
++  "a47b48f0653f853f": "Aufgezeichnete Schritte",
++  "0da9519a8485f42d": "Aufzeichnung abspielen",
++  "5545c1e0456bcd9c": "Vorheriger Schritt",
++  "ef874014ac1e92fd": "Wiedergabeposition",
++  "aeb981d8559be27f": "Nächster Schritt",
++  "d5472fb237e1108b": "Vorher",
++  "4a1d00840b0aa818": "Nachher",
++  "008f3751a1dba8b2": "Aktuell",
++  "a02c11fa8dd79474": "Kontext-Snapshots",
++  "58cd0a8dd217164d": [["tokens"], " Tokens im Fenster frei"],
++  "dc32d5ac75fb34c6": "Schwelle für die automatische Komprimierung erreicht",
++  "8dec6f69a66edd6a": ["Noch ", ["tokens"], " Tokens bis zur automatischen Komprimierung"],
++  "cfd7d638d69f8d38": "Letzter Bericht des Anbieters vor der Komprimierung.",
++  "dcd2f53b007a944f": ["Durch die Komprimierung wurden ", ["tokens"], " Tokens frei."],
++  "c9f1678261e0d791": [
++    "Seit der Komprimierung ist die Nutzung um ",
++    ["tokens"],
++    " Tokens gestiegen."
++  ],
++  "b549370af4966cdf": "Was blieb erhalten?",
++  "192289fafcede4b9": "Tokenberichte zeigen nicht, was der Anbieter behalten hat. Hänge vor dem Fortfahren wichtige Anweisungen oder Dateien aus dem Gespräch erneut an.",
++  "5c335244e814de74": [["min"], " bis ", ["max"]],
++  "d7d977e1bbb8fbf2": [
++    ["name"],
++    " nach aufgezeichnetem Wert für ",
++    ["axis"],
++    " in den ausgewählten Läufen"
++  ],
++  "36b0ebfa003d4bbc": ["Referenz ", ["value"]],
++  "30b8c84f89f91e10": ["Kandidat ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Gemeinsame aufgezeichnete Schritte beider Läufe ansehen",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", Referenz ",
++    ["baseline"],
++    ", Kandidat ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [
++    ["delta"],
++    " beim letzten gemeinsamen Wert für ",
++    ["axis"],
++    " (",
++    ["step"],
++    ")"
++  ],
++  "40ad5b4f71b2589f": "Kandidat minus Referenz",
++  "9531ddbe9a33fa43": "In den sichtbaren Abschnitten gibt es für diese Metrik keine Messwerte an exakt übereinstimmenden Schritten.",
++  "635552def7a6467c": "Ein direkter Vergleich setzt dasselbe explizite Schrittfeld in beiden Protokollen voraus.",
++  "5629428212abf8cc": "Ein Schrittwert ist zurückgesprungen. Der Vergleich verwendet jeweils den letzten sichtbaren Abschnitt des Protokolls.",
++  "f7d5e92119c53249": "Ein Protokoll wurde abgeschnitten. Spätere Messwerte können das Ergebnis am letzten gemeinsamen Schritt verändern.",
++  "8b40c0280998690e": "Widersprüchliche Werte",
++  "67a4306f63167761": "Lernrate",
++  "4d4b8533641b5797": "Zufallsseed",
++  "9eff06662eca0f31": "Protokollierte Werte verwenden",
++  "b84ad3ead6c00a38": "Die verfügbaren Zufallsseeds stimmen überein. Ein einzelnes Laufpaar reicht für den Nachweis einer Verbesserung nicht aus.",
++  "d095396336d23c42": "Die verfügbaren Zufallsseeds unterscheiden sich. Der gemessene Unterschied kann auf den Zufallsseed zurückgehen.",
++  "62816100c280e442": "Anhand der geladenen Quellen ließ sich nicht prüfen, ob die Zufallsseeds übereinstimmen.",
++  "ad7bde0491675a89": "Parameter",
++  "9533a27c98bd38bb": "Referenz",
++  "10666fa924280984": "Kandidat",
++  "b6bd87c095e9b549": "Konfigurationsdateien der Läufe vergleichen",
++  "19f0064c254771c5": "Referenzkonfiguration",
++  "744382857532c38c": "Kandidatenkonfiguration",
++  "71ee9c248aaff9e1": "Einige ausgewählte Konfigurationswerte sind nicht verfügbar. Möglicherweise wird die Datei noch geladen oder ließ sich nicht vollständig lesen.",
++  "97dfa94e7afe903f": "Die Werte stammen aus den Protokollen und den ausgewählten Konfigurationsdateien. Prüfe, ob jeder Lauf die zugeordnete Konfiguration verwendet hat.",
++  "926eb8616be45470": "Metrik für den Vergleich",
++  "fef55a15bbefcb05": "Die ausgewählten Protokolle enthalten keine gemeinsamen numerischen Datenreihen.",
++  "366a99d5fb26d2c8": "Läufe vergleichen",
++  "a3784b83f94e7cda": "Läufe tauschen",
++  "0d675f79af982920": "Referenzprotokoll",
++  "5252ce9dff48ab35": "Kandidatenprotokoll",
++  "a602772750c40b5c": "Für den direkten Vergleich werden beide Protokolle benötigt. Eines wird möglicherweise noch geladen oder ließ sich nicht lesen.",
++  "7f5b62b221ec6409": "Alle Metriken und Laufdateien",
++  "d7fd5405856262ab": "Posteingang",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Forschungsartikel",
++  "82023624c4eb35c4": "Fehlgeschlagene Prüfungen neben dem Eingabefeld anzeigen"
  }
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index 13c993ddf..b2d4c11f6 100644
+index 13c993ddf..5e9329574 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
 @@ -21106,7 +21106,6 @@
@@ -761,7 +876,7 @@ index 13c993ddf..b2d4c11f6 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -23148,5 +23147,203 @@
+@@ -23148,5 +23147,280 @@
    "66825eec862c9c1c": "Turn on only what you want to try. You can turn any of them off here later.",
    "454bb336dd9f898e": "Go back",
    "0cba1f5dd57f69fe": "I understand",
@@ -865,7 +980,6 @@ index 13c993ddf..b2d4c11f6 100644
 +  "383a32ce311eaaf0": [["min"], " to ", ["max"], " · steps ", ["from"], " to ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " on a shared step axis (runs: ", ["count"], ")"],
 +  "4edd412fbd00df52": "This thread has no workspace folder to read runs from.",
-+  "f1f5794b0b2e62cf": "Find scalar logs (.csv, .tsv, .jsonl) to compare",
 +  "f1a514c4070e3887": "Find run logs",
 +  "8d1decc3cb49f950": "No scalar logs match. Try a run folder name.",
 +  "140c8750a390bd52": "Pick up to six logs. Metrics with the same name are drawn together on one step axis.",
@@ -955,7 +1069,6 @@ index 13c993ddf..b2d4c11f6 100644
 +  "17633790e9ab99c7": "The provider hasn’t reported context usage yet.",
 +  "861d821b6f30ad27": [["used"], " tokens used"],
 +  "3fa4196fe691c4be": [["used"], " of ", ["capacity"], " tokens"],
-+  "5ae1b29209dddc03": [["tokens"], " tokens left"],
 +  "88b58bdec674606b": "Capacity unknown",
 +  "5279879db8e6f6ec": ["Auto-compact at ", ["tokens"], " tokens"],
 +  "ab10c4cdfe1b9035": "Compacting context…",
@@ -964,10 +1077,89 @@ index 13c993ddf..b2d4c11f6 100644
 +  "b35f3e01cce70c76": "Reset",
 +  "869247bb98f5e773": "Open context on desktop",
 +  "284bf625b291d509": "Use Black Squadron theme",
-+  "f401c404eb513afd": "Couldn’t apply the theme."
++  "f401c404eb513afd": "Couldn’t apply the theme.",
++  "9e4c81549edced4c": "Return to live",
++  "1a28c94d22ffa632": "Exit replay",
++  "d86f0a718928dfd3": "Test command failed",
++  "11d1bcee559817f3": "Check failed",
++  "8f441a6d749b324d": "Build failed",
++  "b2426053f6d4031e": "Undo dismissal",
++  "61cb4cc74afdeddd": ["Exit code ", ["code"]],
++  "4b4347a583a51a97": "Needs you",
++  "9df697d5f989cd8f": "This project",
++  "0fb8f50290529fe7": "Find a project or thread",
++  "8bf3cbc32c037854": "No pending requests.",
++  "1540ffbf659dfe1f": "No matching threads.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Read-only replay",
++  "a47b48f0653f853f": "Recorded steps",
++  "0da9519a8485f42d": "Play replay",
++  "5545c1e0456bcd9c": "Previous step",
++  "ef874014ac1e92fd": "Replay position",
++  "aeb981d8559be27f": "Next step",
++  "d5472fb237e1108b": "Before",
++  "4a1d00840b0aa818": "After",
++  "008f3751a1dba8b2": "Latest",
++  "a02c11fa8dd79474": "Context snapshots",
++  "58cd0a8dd217164d": [["tokens"], " tokens left in window"],
++  "dc32d5ac75fb34c6": "Auto-compact threshold reached",
++  "8dec6f69a66edd6a": [["tokens"], " tokens until auto-compaction"],
++  "cfd7d638d69f8d38": "Last provider report before compaction.",
++  "dcd2f53b007a944f": ["Compaction freed ", ["tokens"], " tokens."],
++  "c9f1678261e0d791": ["Usage grew by ", ["tokens"], " tokens since compaction."],
++  "b549370af4966cdf": "What was kept?",
++  "192289fafcede4b9": "Token reports don’t show what the provider retained. Reattach critical instructions or files from the conversation before continuing.",
++  "5c335244e814de74": [["min"], " to ", ["max"]],
++  "d7d977e1bbb8fbf2": [["name"], " by recorded ", ["axis"], " for the selected runs"],
++  "36b0ebfa003d4bbc": ["Baseline ", ["value"]],
++  "30b8c84f89f91e10": ["Candidate ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Explore recorded steps shared by both runs",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", baseline ",
++    ["baseline"],
++    ", candidate ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [["delta"], " at the last shared ", ["axis"], " (", ["step"], ")"],
++  "40ad5b4f71b2589f": "Candidate minus baseline",
++  "9531ddbe9a33fa43": "No exact shared samples in the visible segments for this metric.",
++  "635552def7a6467c": "A paired result requires the same explicit step field in both logs.",
++  "5629428212abf8cc": "A step went backward. The comparison uses the latest visible segment of each log.",
++  "f7d5e92119c53249": "A log was truncated. Later samples may change the last shared result.",
++  "8b40c0280998690e": "Conflicting values",
++  "67a4306f63167761": "Learning rate",
++  "4d4b8533641b5797": "Seed",
++  "9eff06662eca0f31": "Use logged values",
++  "b84ad3ead6c00a38": "The available seed values match. A single pair cannot establish a reliable gain.",
++  "d095396336d23c42": "The available seed values differ. The measured difference may reflect the seed.",
++  "62816100c280e442": "Could not verify matching seeds from the loaded sources.",
++  "ad7bde0491675a89": "Parameter",
++  "9533a27c98bd38bb": "Baseline",
++  "10666fa924280984": "Candidate",
++  "b6bd87c095e9b549": "Compare run config files",
++  "19f0064c254771c5": "Baseline config",
++  "744382857532c38c": "Candidate config",
++  "71ee9c248aaff9e1": "Some selected config values are unavailable. The file may still be loading or could not be read in full.",
++  "97dfa94e7afe903f": "Values come from the logs and the selected config files. Verify each config was used for its run.",
++  "926eb8616be45470": "Metric to compare",
++  "fef55a15bbefcb05": "The selected logs have no shared numeric series.",
++  "366a99d5fb26d2c8": "Compare runs",
++  "a3784b83f94e7cda": "Swap runs",
++  "0d675f79af982920": "Baseline log",
++  "5252ce9dff48ab35": "Candidate log",
++  "a602772750c40b5c": "Paired results require both logs. One may still be loading or could not be read.",
++  "7f5b62b221ec6409": "All metrics and run files",
++  "d7fd5405856262ab": "Inbox",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Paper",
++  "82023624c4eb35c4": "Show failed checks near the composer"
  }
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index f663e46a4..d9e634992 100644
+index f663e46a4..be335f988 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
 @@ -21365,7 +21365,6 @@
@@ -978,7 +1170,7 @@ index f663e46a4..d9e634992 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -23448,5 +23447,203 @@
+@@ -23448,5 +23447,285 @@
    "66825eec862c9c1c": "Activa solo lo que quieras probar. Puedes desactivar cualquiera de ellas aquí más adelante.",
    "454bb336dd9f898e": "Volver",
    "0cba1f5dd57f69fe": "Entendido",
@@ -1082,7 +1274,6 @@ index f663e46a4..d9e634992 100644
 +  "383a32ce311eaaf0": [["min"], " a ", ["max"], " · pasos ", ["from"], " a ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " en un eje de pasos compartido (ejecuciones: ", ["count"], ")"],
 +  "4edd412fbd00df52": "Este hilo no tiene una carpeta de trabajo de la que leer ejecuciones.",
-+  "f1f5794b0b2e62cf": "Busca registros escalares (.csv, .tsv, .jsonl) para comparar",
 +  "f1a514c4070e3887": "Buscar registros de ejecución",
 +  "8d1decc3cb49f950": "Ningún registro escalar coincide. Prueba con el nombre de una carpeta de ejecución.",
 +  "140c8750a390bd52": "Elige hasta seis registros. Las métricas con el mismo nombre se dibujan juntas en un eje de pasos.",
@@ -1172,7 +1363,6 @@ index f663e46a4..d9e634992 100644
 +  "17633790e9ab99c7": "El proveedor aún no ha informado del uso del contexto.",
 +  "861d821b6f30ad27": [["used"], " tokens usados"],
 +  "3fa4196fe691c4be": [["used"], " de ", ["capacity"], " tokens"],
-+  "5ae1b29209dddc03": [["tokens"], " tokens restantes"],
 +  "88b58bdec674606b": "Capacidad desconocida",
 +  "5279879db8e6f6ec": ["Compactar automáticamente al llegar a ", ["tokens"], " tokens"],
 +  "ab10c4cdfe1b9035": "Compactando el contexto…",
@@ -1181,10 +1371,94 @@ index f663e46a4..d9e634992 100644
 +  "b35f3e01cce70c76": "Restablecer",
 +  "869247bb98f5e773": "Abrir el contexto en el escritorio",
 +  "284bf625b291d509": "Usar el tema Black Squadron",
-+  "f401c404eb513afd": "No se pudo aplicar el tema."
++  "f401c404eb513afd": "No se pudo aplicar el tema.",
++  "9e4c81549edced4c": "Volver a la vista en directo",
++  "1a28c94d22ffa632": "Salir de la reproducción",
++  "d86f0a718928dfd3": "Falló el comando de prueba",
++  "11d1bcee559817f3": "Falló la comprobación",
++  "8f441a6d749b324d": "Falló la compilación",
++  "b2426053f6d4031e": "Deshacer el descarte",
++  "61cb4cc74afdeddd": ["Código de salida ", ["code"]],
++  "4b4347a583a51a97": "Requiere tu atención",
++  "9df697d5f989cd8f": "Este proyecto",
++  "0fb8f50290529fe7": "Buscar un proyecto o un hilo",
++  "8bf3cbc32c037854": "No hay solicitudes pendientes.",
++  "1540ffbf659dfe1f": "No hay hilos que coincidan.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Reproducción de solo lectura",
++  "a47b48f0653f853f": "Pasos registrados",
++  "0da9519a8485f42d": "Reproducir la grabación",
++  "5545c1e0456bcd9c": "Paso anterior",
++  "ef874014ac1e92fd": "Posición de reproducción",
++  "aeb981d8559be27f": "Siguiente paso",
++  "d5472fb237e1108b": "Antes",
++  "4a1d00840b0aa818": "Después",
++  "008f3751a1dba8b2": "Más reciente",
++  "a02c11fa8dd79474": "Registros de uso del contexto",
++  "58cd0a8dd217164d": ["Quedan ", ["tokens"], " tokens en la ventana"],
++  "dc32d5ac75fb34c6": "Se alcanzó el umbral de compactación automática",
++  "8dec6f69a66edd6a": ["Faltan ", ["tokens"], " tokens para la compactación automática"],
++  "cfd7d638d69f8d38": "Último informe del proveedor antes de la compactación.",
++  "dcd2f53b007a944f": ["La compactación liberó ", ["tokens"], " tokens."],
++  "c9f1678261e0d791": ["El uso ha aumentado en ", ["tokens"], " tokens desde la compactación."],
++  "b549370af4966cdf": "¿Qué se conservó?",
++  "192289fafcede4b9": "Los informes de tokens no indican qué conservó el proveedor. Vuelve a adjuntar las instrucciones o los archivos importantes de la conversación antes de continuar.",
++  "5c335244e814de74": ["De ", ["min"], " a ", ["max"]],
++  "d7d977e1bbb8fbf2": [
++    ["name"],
++    " según ",
++    ["axis"],
++    " registrado en las ejecuciones seleccionadas"
++  ],
++  "36b0ebfa003d4bbc": ["Referencia ", ["value"]],
++  "30b8c84f89f91e10": ["Candidata ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Explorar los pasos registrados en ambas ejecuciones",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", referencia ",
++    ["baseline"],
++    ", candidata ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [["delta"], " en el último valor común de ", ["axis"], " (", ["step"], ")"],
++  "40ad5b4f71b2589f": "Candidata menos referencia",
++  "9531ddbe9a33fa43": "Para esta métrica, no hay muestras en pasos que coincidan exactamente dentro de los segmentos visibles.",
++  "635552def7a6467c": "Para comparar un par de muestras, ambos registros deben usar el mismo campo explícito de paso.",
++  "5629428212abf8cc": "Un valor de paso retrocedió. La comparación utiliza el último segmento visible de cada registro.",
++  "f7d5e92119c53249": "Se truncó un registro. Las muestras posteriores podrían cambiar el resultado del último paso común.",
++  "8b40c0280998690e": "Valores en conflicto",
++  "67a4306f63167761": "Tasa de aprendizaje",
++  "4d4b8533641b5797": "Semilla aleatoria",
++  "9eff06662eca0f31": "Usar los valores de los registros",
++  "b84ad3ead6c00a38": "Las semillas disponibles coinciden. Un solo par de ejecuciones no basta para demostrar una mejora fiable.",
++  "d095396336d23c42": "Las semillas disponibles son distintas. La diferencia medida puede deberse a la semilla.",
++  "62816100c280e442": "No se pudo comprobar si las semillas coinciden a partir de las fuentes cargadas.",
++  "ad7bde0491675a89": "Parámetro",
++  "9533a27c98bd38bb": "Referencia",
++  "10666fa924280984": "Candidata",
++  "b6bd87c095e9b549": "Comparar archivos de configuración de las ejecuciones",
++  "19f0064c254771c5": "Configuración de referencia",
++  "744382857532c38c": "Configuración candidata",
++  "71ee9c248aaff9e1": "No se dispone de algunos valores de configuración seleccionados. Puede que el archivo aún se esté cargando o que no se haya podido leer por completo.",
++  "97dfa94e7afe903f": "Los valores proceden de los registros y de los archivos de configuración seleccionados. Comprueba qué configuración se usó en cada ejecución.",
++  "926eb8616be45470": "Métrica que se comparará",
++  "fef55a15bbefcb05": "Los registros seleccionados no tienen series numéricas en común.",
++  "366a99d5fb26d2c8": "Comparar ejecuciones",
++  "a3784b83f94e7cda": "Intercambiar ejecuciones",
++  "0d675f79af982920": "Registro de referencia",
++  "5252ce9dff48ab35": "Registro de la candidata",
++  "a602772750c40b5c": "Para comparar pares de muestras se necesitan ambos registros. Puede que uno aún se esté cargando o que no se haya podido leer.",
++  "7f5b62b221ec6409": "Todas las métricas y los archivos de ejecución",
++  "d7fd5405856262ab": "Bandeja de entrada",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Artículo de investigación",
++  "82023624c4eb35c4": "Mostrar las comprobaciones fallidas junto al cuadro de texto"
  }
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index 894185047..0301f8baa 100644
+index 894185047..c2fc5404c 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
 @@ -21486,7 +21486,6 @@
@@ -1195,7 +1469,7 @@ index 894185047..0301f8baa 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -23556,5 +23555,203 @@
+@@ -23556,5 +23555,292 @@
    "66825eec862c9c1c": "N’activez que ce que vous voulez essayer. Vous pourrez les désactiver ici plus tard.",
    "454bb336dd9f898e": "Retour",
    "0cba1f5dd57f69fe": "J’ai compris",
@@ -1299,7 +1573,6 @@ index 894185047..0301f8baa 100644
 +  "383a32ce311eaaf0": [["min"], " à ", ["max"], " · étapes ", ["from"], " à ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " sur un axe d’étapes commun (exécutions : ", ["count"], ")"],
 +  "4edd412fbd00df52": "Ce fil n’a pas de dossier de travail où lire des exécutions.",
-+  "f1f5794b0b2e62cf": "Rechercher des journaux scalaires (.csv, .tsv, .jsonl) à comparer",
 +  "f1a514c4070e3887": "Rechercher des journaux d’exécution",
 +  "8d1decc3cb49f950": "Aucun journal scalaire ne correspond. Essayez le nom d’un dossier d’exécution.",
 +  "140c8750a390bd52": "Choisissez jusqu’à six journaux. Les métriques de même nom sont tracées ensemble sur un axe d’étapes.",
@@ -1389,7 +1662,6 @@ index 894185047..0301f8baa 100644
 +  "17633790e9ab99c7": "Le fournisseur n’a pas encore indiqué l’utilisation du contexte.",
 +  "861d821b6f30ad27": [["used"], " tokens utilisés"],
 +  "3fa4196fe691c4be": [["used"], " sur ", ["capacity"], " tokens"],
-+  "5ae1b29209dddc03": [["tokens"], " tokens restants"],
 +  "88b58bdec674606b": "Capacité inconnue",
 +  "5279879db8e6f6ec": ["Compacter automatiquement à ", ["tokens"], " tokens"],
 +  "ab10c4cdfe1b9035": "Compactage du contexte…",
@@ -1398,10 +1670,101 @@ index 894185047..0301f8baa 100644
 +  "b35f3e01cce70c76": "Réinitialiser",
 +  "869247bb98f5e773": "Ouvrir le contexte sur ordinateur",
 +  "284bf625b291d509": "Utiliser le thème Black Squadron",
-+  "f401c404eb513afd": "Impossible d’appliquer le thème."
++  "f401c404eb513afd": "Impossible d’appliquer le thème.",
++  "9e4c81549edced4c": "Revenir au direct",
++  "1a28c94d22ffa632": "Quitter la lecture",
++  "d86f0a718928dfd3": "La commande de test a échoué",
++  "11d1bcee559817f3": "La vérification a échoué",
++  "8f441a6d749b324d": "La compilation a échoué",
++  "b2426053f6d4031e": "Annuler le masquage",
++  "61cb4cc74afdeddd": ["Code de sortie ", ["code"]],
++  "4b4347a583a51a97": "À traiter",
++  "9df697d5f989cd8f": "Ce projet",
++  "0fb8f50290529fe7": "Rechercher un projet ou une conversation",
++  "8bf3cbc32c037854": "Aucune demande en attente.",
++  "1540ffbf659dfe1f": "Aucune conversation correspondante.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Lecture seule",
++  "a47b48f0653f853f": "Étapes enregistrées",
++  "0da9519a8485f42d": "Lire l’enregistrement",
++  "5545c1e0456bcd9c": "Étape précédente",
++  "ef874014ac1e92fd": "Position de lecture",
++  "aeb981d8559be27f": "Étape suivante",
++  "d5472fb237e1108b": "Avant",
++  "4a1d00840b0aa818": "Après",
++  "008f3751a1dba8b2": "Dernier relevé",
++  "a02c11fa8dd79474": "Relevés d’utilisation du contexte",
++  "58cd0a8dd217164d": [["tokens"], " tokens disponibles dans la fenêtre"],
++  "dc32d5ac75fb34c6": "Seuil de compactage automatique atteint",
++  "8dec6f69a66edd6a": ["Encore ", ["tokens"], " tokens avant le compactage automatique"],
++  "cfd7d638d69f8d38": "Dernier relevé du fournisseur avant le compactage.",
++  "dcd2f53b007a944f": ["Le compactage a libéré ", ["tokens"], " tokens."],
++  "c9f1678261e0d791": ["L’utilisation a augmenté de ", ["tokens"], " tokens depuis le compactage."],
++  "b549370af4966cdf": "Qu’est-ce qui a été conservé ?",
++  "192289fafcede4b9": "Les relevés de tokens n’indiquent pas ce que le fournisseur a conservé. Joignez à nouveau les consignes ou les fichiers essentiels de la conversation avant de continuer.",
++  "5c335244e814de74": ["De ", ["min"], " à ", ["max"]],
++  "d7d977e1bbb8fbf2": [
++    ["name"],
++    " selon la valeur enregistrée de ",
++    ["axis"],
++    " pour les exécutions sélectionnées"
++  ],
++  "36b0ebfa003d4bbc": ["Référence ", ["value"]],
++  "30b8c84f89f91e10": ["Candidate ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Explorer les étapes enregistrées dans les deux exécutions",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", référence ",
++    ["baseline"],
++    ", candidate ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [
++    ["delta"],
++    " à la dernière valeur commune de ",
++    ["axis"],
++    " (",
++    ["step"],
++    ")"
++  ],
++  "40ad5b4f71b2589f": "Candidate moins référence",
++  "9531ddbe9a33fa43": "Pour cette métrique, aucun échantillon ne correspond exactement au même pas dans les segments visibles.",
++  "635552def7a6467c": "Pour comparer deux échantillons, les deux journaux doivent utiliser le même champ de pas explicite.",
++  "5629428212abf8cc": "Une valeur de pas a reculé. La comparaison utilise le dernier segment visible de chaque journal.",
++  "f7d5e92119c53249": "Un journal a été tronqué. Des échantillons ultérieurs peuvent modifier le résultat au dernier pas commun.",
++  "8b40c0280998690e": "Valeurs contradictoires",
++  "67a4306f63167761": "Taux d’apprentissage",
++  "4d4b8533641b5797": "Graine aléatoire",
++  "9eff06662eca0f31": "Utiliser les valeurs des journaux",
++  "b84ad3ead6c00a38": "Les graines disponibles sont identiques. Une seule paire d’exécutions ne suffit pas à établir un gain fiable.",
++  "d095396336d23c42": "Les graines disponibles diffèrent. L’écart mesuré peut être dû à la graine.",
++  "62816100c280e442": "Les sources chargées ne permettent pas de vérifier si les graines sont identiques.",
++  "ad7bde0491675a89": "Paramètre",
++  "9533a27c98bd38bb": "Référence",
++  "10666fa924280984": "Candidate",
++  "b6bd87c095e9b549": "Comparer les fichiers de configuration des exécutions",
++  "19f0064c254771c5": "Configuration de référence",
++  "744382857532c38c": "Configuration de l’exécution candidate",
++  "71ee9c248aaff9e1": "Certaines valeurs de configuration sélectionnées sont indisponibles. Le fichier est peut-être encore en cours de chargement ou n’a pas pu être lu intégralement.",
++  "97dfa94e7afe903f": "Les valeurs proviennent des journaux et des fichiers de configuration sélectionnés. Vérifiez quelle configuration a été utilisée pour chaque exécution.",
++  "926eb8616be45470": "Métrique à comparer",
++  "fef55a15bbefcb05": "Les journaux sélectionnés n’ont aucune série numérique en commun.",
++  "366a99d5fb26d2c8": "Comparer les exécutions",
++  "a3784b83f94e7cda": "Intervertir les exécutions",
++  "0d675f79af982920": "Journal de référence",
++  "5252ce9dff48ab35": "Journal de l’exécution candidate",
++  "a602772750c40b5c": "Les résultats appariés nécessitent les deux journaux. L’un d’eux est peut-être encore en cours de chargement ou n’a pas pu être lu.",
++  "7f5b62b221ec6409": "Toutes les métriques et tous les fichiers d’exécution",
++  "d7fd5405856262ab": "Boîte de réception",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Article de recherche",
++  "82023624c4eb35c4": "Afficher les vérifications en échec près de la zone de saisie"
  }
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index af8d39801..b61a0619c 100644
+index af8d39801..05fc0ed87 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
 @@ -20472,7 +20472,6 @@
@@ -1412,7 +1775,7 @@ index af8d39801..b61a0619c 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -22406,5 +22405,203 @@
+@@ -22406,5 +22405,280 @@
    "66825eec862c9c1c": "試したい機能だけをオンにしてください。後からここでいつでもオフにできます。",
    "454bb336dd9f898e": "戻る",
    "0cba1f5dd57f69fe": "理解しました",
@@ -1516,7 +1879,6 @@ index af8d39801..b61a0619c 100644
 +  "383a32ce311eaaf0": [["min"], " 〜 ", ["max"], " · ステップ ", ["from"], " 〜 ", ["to"]],
 +  "5880701135d2e0ac": ["共通のステップ軸上の ", ["name"], "（実行：", ["count"], "）"],
 +  "4edd412fbd00df52": "このスレッドには実行を読み込むワークスペースフォルダーがありません。",
-+  "f1f5794b0b2e62cf": "比較するスカラーログ（.csv、.tsv、.jsonl）を検索",
 +  "f1a514c4070e3887": "実行ログを検索",
 +  "8d1decc3cb49f950": "一致するスカラーログがありません。実行フォルダー名で試してください。",
 +  "140c8750a390bd52": "ログを最大6件選べます。同じ名前のメトリクスは1つのステップ軸にまとめて描画されます。",
@@ -1606,7 +1968,6 @@ index af8d39801..b61a0619c 100644
 +  "17633790e9ab99c7": "プロバイダーからコンテキスト使用量がまだ報告されていません。",
 +  "861d821b6f30ad27": [["used"], " トークン使用済み"],
 +  "3fa4196fe691c4be": [["used"], " / ", ["capacity"], " トークン"],
-+  "5ae1b29209dddc03": [["tokens"], " トークン残り"],
 +  "88b58bdec674606b": "容量不明",
 +  "5279879db8e6f6ec": ["自動圧縮のしきい値: ", ["tokens"], " トークン"],
 +  "ab10c4cdfe1b9035": "コンテキストを圧縮中…",
@@ -1615,10 +1976,89 @@ index af8d39801..b61a0619c 100644
 +  "b35f3e01cce70c76": "リセット",
 +  "869247bb98f5e773": "デスクトップでコンテキストを開く",
 +  "284bf625b291d509": "Black Squadron テーマを使う",
-+  "f401c404eb513afd": "テーマを適用できませんでした。"
++  "f401c404eb513afd": "テーマを適用できませんでした。",
++  "9e4c81549edced4c": "ライブ表示に戻る",
++  "1a28c94d22ffa632": "リプレイを終了",
++  "d86f0a718928dfd3": "テストコマンドが失敗しました",
++  "11d1bcee559817f3": "チェックが失敗しました",
++  "8f441a6d749b324d": "ビルドが失敗しました",
++  "b2426053f6d4031e": "非表示を取り消す",
++  "61cb4cc74afdeddd": ["終了コード ", ["code"]],
++  "4b4347a583a51a97": "対応が必要",
++  "9df697d5f989cd8f": "このプロジェクト",
++  "0fb8f50290529fe7": "プロジェクトやスレッドを検索",
++  "8bf3cbc32c037854": "保留中のリクエストはありません。",
++  "1540ffbf659dfe1f": "条件に一致するスレッドはありません。",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "読み取り専用のリプレイ",
++  "a47b48f0653f853f": "記録されたステップ",
++  "0da9519a8485f42d": "リプレイを再生",
++  "5545c1e0456bcd9c": "前のステップ",
++  "ef874014ac1e92fd": "再生位置",
++  "aeb981d8559be27f": "次のステップ",
++  "d5472fb237e1108b": "圧縮前",
++  "4a1d00840b0aa818": "圧縮後",
++  "008f3751a1dba8b2": "最新",
++  "a02c11fa8dd79474": "コンテキスト使用量の記録",
++  "58cd0a8dd217164d": ["ウィンドウの残りは ", ["tokens"], " トークン"],
++  "dc32d5ac75fb34c6": "自動圧縮のしきい値に到達",
++  "8dec6f69a66edd6a": ["自動圧縮まであと ", ["tokens"], " トークン"],
++  "cfd7d638d69f8d38": "圧縮前の最後のプロバイダー報告です。",
++  "dcd2f53b007a944f": ["圧縮により ", ["tokens"], " トークン分の空きができました。"],
++  "c9f1678261e0d791": ["圧縮後に使用量が ", ["tokens"], " トークン増えました。"],
++  "b549370af4966cdf": "何が保持されましたか？",
++  "192289fafcede4b9": "トークン使用量の報告では、プロバイダーが何を保持したかは分かりません。作業を続ける前に、会話内の重要な指示やファイルを添付し直してください。",
++  "5c335244e814de74": [["min"], "～", ["max"]],
++  "d7d977e1bbb8fbf2": ["選択した実行で記録された ", ["axis"], " ごとの ", ["name"]],
++  "36b0ebfa003d4bbc": ["ベースライン ", ["value"]],
++  "30b8c84f89f91e10": ["候補 ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "両方の実行に記録された共通のステップを確認",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    "、ベースライン ",
++    ["baseline"],
++    "、候補 ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": ["最後に一致した ", ["axis"], "（", ["step"], "）での差分は ", ["delta"]],
++  "40ad5b4f71b2589f": "候補からベースラインを引いた差",
++  "9531ddbe9a33fa43": "表示されている区間には、この指標でステップが完全に一致するサンプルがありません。",
++  "635552def7a6467c": "同じステップの結果を比較するには、両方のログに同じ明示的なステップ項目が必要です。",
++  "5629428212abf8cc": "ステップの値が途中で小さくなりました。比較には各ログで表示されている最後の区間を使います。",
++  "f7d5e92119c53249": "ログの一部が切り詰められました。後続のサンプルがある場合、最後に一致したステップの比較結果が変わることがあります。",
++  "8b40c0280998690e": "値が一致しません",
++  "67a4306f63167761": "学習率",
++  "4d4b8533641b5797": "乱数シード",
++  "9eff06662eca0f31": "ログの値を使用",
++  "b84ad3ead6c00a38": "確認できる乱数シードは一致しています。1 組の実行だけでは、確かな改善があったとは判断できません。",
++  "d095396336d23c42": "確認できる乱数シードが異なります。測定結果の差は乱数シードに由来する可能性があります。",
++  "62816100c280e442": "読み込んだデータからは、乱数シードが一致するか確認できませんでした。",
++  "ad7bde0491675a89": "パラメータ",
++  "9533a27c98bd38bb": "ベースライン",
++  "10666fa924280984": "候補",
++  "b6bd87c095e9b549": "実行の設定ファイルを比較",
++  "19f0064c254771c5": "ベースラインの設定",
++  "744382857532c38c": "候補の設定",
++  "71ee9c248aaff9e1": "選択した設定値の一部を取得できません。ファイルを読み込み中か、最後まで読み取れなかった可能性があります。",
++  "97dfa94e7afe903f": "値はログと選択した設定ファイルから取得しています。各実行で使われた設定ファイルを確認してください。",
++  "926eb8616be45470": "比較する指標",
++  "fef55a15bbefcb05": "選択したログには共通の数値系列がありません。",
++  "366a99d5fb26d2c8": "実行を比較",
++  "a3784b83f94e7cda": "実行を入れ替え",
++  "0d675f79af982920": "ベースラインのログ",
++  "5252ce9dff48ab35": "候補のログ",
++  "a602772750c40b5c": "対応する結果を比較するには、両方のログが必要です。どちらかのログを読み込み中か、読み取れなかった可能性があります。",
++  "7f5b62b221ec6409": "すべての指標と実行ファイル",
++  "d7fd5405856262ab": "受信トレイ",
++  "aa35b2153c0dac51": "機械学習",
++  "5d685b10b8a7bfa0": "論文",
++  "82023624c4eb35c4": "入力欄の近くに失敗したチェックを表示"
  }
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index 943210b70..d903fb9ae 100644
+index 943210b70..2036548ea 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
 @@ -20310,7 +20310,6 @@
@@ -1629,7 +2069,7 @@ index 943210b70..d903fb9ae 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -22233,5 +22232,203 @@
+@@ -22233,5 +22232,272 @@
    "66825eec862c9c1c": "사용해 보고 싶은 기능만 켜세요. 나중에 여기서 언제든 끌 수 있습니다.",
    "454bb336dd9f898e": "돌아가기",
    "0cba1f5dd57f69fe": "이해했습니다",
@@ -1733,7 +2173,6 @@ index 943210b70..d903fb9ae 100644
 +  "383a32ce311eaaf0": [["min"], " ~ ", ["max"], " · 스텝 ", ["from"], " ~ ", ["to"]],
 +  "5880701135d2e0ac": ["공통 스텝 축의 ", ["name"], " (실행: ", ["count"], ")"],
 +  "4edd412fbd00df52": "이 스레드에는 실행을 읽어 올 워크스페이스 폴더가 없습니다.",
-+  "f1f5794b0b2e62cf": "비교할 스칼라 로그(.csv, .tsv, .jsonl) 찾기",
 +  "f1a514c4070e3887": "실행 로그 찾기",
 +  "8d1decc3cb49f950": "일치하는 스칼라 로그가 없습니다. 실행 폴더 이름으로 찾아보세요.",
 +  "140c8750a390bd52": "로그를 최대 6개까지 고르세요. 이름이 같은 지표는 하나의 스텝 축에 함께 그려집니다.",
@@ -1823,7 +2262,6 @@ index 943210b70..d903fb9ae 100644
 +  "17633790e9ab99c7": "제공자가 아직 컨텍스트 사용량을 보고하지 않았습니다.",
 +  "861d821b6f30ad27": [["used"], "개 토큰 사용"],
 +  "3fa4196fe691c4be": [["used"], "/", ["capacity"], "개 토큰"],
-+  "5ae1b29209dddc03": [["tokens"], "개 토큰 남음"],
 +  "88b58bdec674606b": "용량을 알 수 없음",
 +  "5279879db8e6f6ec": ["자동 압축 기준: ", ["tokens"], "개 토큰"],
 +  "ab10c4cdfe1b9035": "컨텍스트 압축 중…",
@@ -1832,10 +2270,81 @@ index 943210b70..d903fb9ae 100644
 +  "b35f3e01cce70c76": "초기화",
 +  "869247bb98f5e773": "데스크톱에서 컨텍스트 열기",
 +  "284bf625b291d509": "Black Squadron 테마 사용",
-+  "f401c404eb513afd": "테마를 적용할 수 없습니다."
++  "f401c404eb513afd": "테마를 적용할 수 없습니다.",
++  "9e4c81549edced4c": "실시간 보기로 돌아가기",
++  "1a28c94d22ffa632": "리플레이 종료",
++  "d86f0a718928dfd3": "테스트 명령이 실패했습니다",
++  "11d1bcee559817f3": "검사가 실패했습니다",
++  "8f441a6d749b324d": "빌드가 실패했습니다",
++  "b2426053f6d4031e": "숨기기 취소",
++  "61cb4cc74afdeddd": ["종료 코드 ", ["code"]],
++  "4b4347a583a51a97": "확인 필요",
++  "9df697d5f989cd8f": "이 프로젝트",
++  "0fb8f50290529fe7": "프로젝트 또는 스레드 찾기",
++  "8bf3cbc32c037854": "대기 중인 요청이 없습니다.",
++  "1540ffbf659dfe1f": "일치하는 스레드가 없습니다.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "읽기 전용 리플레이",
++  "a47b48f0653f853f": "기록된 단계",
++  "0da9519a8485f42d": "리플레이 재생",
++  "5545c1e0456bcd9c": "이전 단계",
++  "ef874014ac1e92fd": "재생 위치",
++  "aeb981d8559be27f": "다음 단계",
++  "d5472fb237e1108b": "압축 전",
++  "4a1d00840b0aa818": "압축 후",
++  "008f3751a1dba8b2": "최신",
++  "a02c11fa8dd79474": "컨텍스트 사용량 기록",
++  "58cd0a8dd217164d": ["창에 토큰 ", ["tokens"], "개 남음"],
++  "dc32d5ac75fb34c6": "자동 압축 기준에 도달함",
++  "8dec6f69a66edd6a": ["자동 압축까지 토큰 ", ["tokens"], "개 남음"],
++  "cfd7d638d69f8d38": "압축 전 마지막 공급자 보고입니다.",
++  "dcd2f53b007a944f": ["압축으로 토큰 ", ["tokens"], "개만큼 여유가 생겼습니다."],
++  "c9f1678261e0d791": ["압축 후 사용량이 토큰 ", ["tokens"], "개만큼 늘었습니다."],
++  "b549370af4966cdf": "어떤 내용이 유지됐나요?",
++  "192289fafcede4b9": "토큰 보고서로는 공급자가 어떤 내용을 유지했는지 알 수 없습니다. 계속하기 전에 대화에서 중요한 지침이나 파일을 다시 첨부하세요.",
++  "5c335244e814de74": [["min"], "~", ["max"]],
++  "d7d977e1bbb8fbf2": ["선택한 실행에서 기록된 ", ["axis"], "에 따른 ", ["name"]],
++  "36b0ebfa003d4bbc": ["기준 ", ["value"]],
++  "30b8c84f89f91e10": ["후보 ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "두 실행에 공통으로 기록된 단계 살펴보기",
++  "e45346b0fe501d02": [["axis"], " ", ["step"], ", 기준 ", ["baseline"], ", 후보 ", ["candidate"]],
++  "8b58da1f37dd4482": ["마지막으로 일치하는 ", ["axis"], "(", ["step"], ")에서의 차이 ", ["delta"]],
++  "40ad5b4f71b2589f": "후보에서 기준을 뺀 값",
++  "9531ddbe9a33fa43": "표시된 구간에는 이 지표의 단계가 정확히 일치하는 샘플이 없습니다.",
++  "635552def7a6467c": "같은 단계의 결과를 비교하려면 두 로그에 명시된 단계 필드가 같아야 합니다.",
++  "5629428212abf8cc": "단계 값이 이전 값보다 작아졌습니다. 각 로그에서 마지막으로 표시된 구간을 사용해 비교합니다.",
++  "f7d5e92119c53249": "로그 일부가 잘렸습니다. 이후 샘플에 따라 마지막 공통 단계의 결과가 달라질 수 있습니다.",
++  "8b40c0280998690e": "서로 다른 값",
++  "67a4306f63167761": "학습률",
++  "4d4b8533641b5797": "난수 시드",
++  "9eff06662eca0f31": "로그에 기록된 값 사용",
++  "b84ad3ead6c00a38": "확인 가능한 시드 값이 일치합니다. 실행 한 쌍만으로는 개선 효과를 신뢰성 있게 판단할 수 없습니다.",
++  "d095396336d23c42": "확인 가능한 시드 값이 다릅니다. 측정값의 차이는 시드가 달라서 생겼을 수 있습니다.",
++  "62816100c280e442": "불러온 자료로는 시드 값의 일치 여부를 확인할 수 없습니다.",
++  "ad7bde0491675a89": "매개변수",
++  "9533a27c98bd38bb": "기준",
++  "10666fa924280984": "후보",
++  "b6bd87c095e9b549": "실행 설정 파일 비교",
++  "19f0064c254771c5": "기준 실행 설정",
++  "744382857532c38c": "후보 실행 설정",
++  "71ee9c248aaff9e1": "선택한 설정 값 중 일부를 가져올 수 없습니다. 파일을 아직 불러오는 중이거나 끝까지 읽지 못했을 수 있습니다.",
++  "97dfa94e7afe903f": "값은 로그와 선택한 설정 파일에서 가져옵니다. 각 실행에 어떤 설정이 사용됐는지 확인하세요.",
++  "926eb8616be45470": "비교할 지표",
++  "fef55a15bbefcb05": "선택한 로그에 공통 수치 계열이 없습니다.",
++  "366a99d5fb26d2c8": "실행 비교",
++  "a3784b83f94e7cda": "실행 순서 바꾸기",
++  "0d675f79af982920": "기준 실행 로그",
++  "5252ce9dff48ab35": "후보 실행 로그",
++  "a602772750c40b5c": "같은 단계의 결과를 비교하려면 두 로그가 모두 필요합니다. 한 로그를 아직 불러오는 중이거나 읽지 못했을 수 있습니다.",
++  "7f5b62b221ec6409": "모든 지표 및 실행 파일",
++  "d7fd5405856262ab": "받은 편지함",
++  "aa35b2153c0dac51": "머신러닝",
++  "5d685b10b8a7bfa0": "논문",
++  "82023624c4eb35c4": "입력창 근처에 실패한 검사 표시"
  }
 diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
-index 53122c08a..a23860c2f 100644
+index 53122c08a..e74dfa60d 100644
 --- a/apps/web/src/i18n/translations/pl.json
 +++ b/apps/web/src/i18n/translations/pl.json
 @@ -22936,7 +22936,6 @@
@@ -1846,7 +2355,7 @@ index 53122c08a..a23860c2f 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -25131,5 +25130,203 @@
+@@ -25131,5 +25130,292 @@
    "66825eec862c9c1c": "Włącz tylko to, co chcesz wypróbować. Każdą z nich możesz później wyłączyć tutaj.",
    "454bb336dd9f898e": "Wróć",
    "0cba1f5dd57f69fe": "Rozumiem",
@@ -1950,7 +2459,6 @@ index 53122c08a..a23860c2f 100644
 +  "383a32ce311eaaf0": [["min"], " do ", ["max"], " · kroki ", ["from"], " do ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " na wspólnej osi kroków (przebiegi: ", ["count"], ")"],
 +  "4edd412fbd00df52": "Ten wątek nie ma folderu roboczego, z którego można czytać przebiegi.",
-+  "f1f5794b0b2e62cf": "Znajdź logi skalarne (.csv, .tsv, .jsonl) do porównania",
 +  "f1a514c4070e3887": "Znajdź logi przebiegów",
 +  "8d1decc3cb49f950": "Brak pasujących logów skalarnych. Spróbuj nazwy folderu przebiegu.",
 +  "140c8750a390bd52": "Wybierz do sześciu logów. Metryki o tej samej nazwie są rysowane razem na jednej osi kroków.",
@@ -2040,7 +2548,6 @@ index 53122c08a..a23860c2f 100644
 +  "17633790e9ab99c7": "Dostawca nie podał jeszcze informacji o wykorzystaniu kontekstu.",
 +  "861d821b6f30ad27": [["used"], " — liczba użytych tokenów"],
 +  "3fa4196fe691c4be": [["used"], " z ", ["capacity"], " tokenów"],
-+  "5ae1b29209dddc03": [["tokens"], " — liczba pozostałych tokenów"],
 +  "88b58bdec674606b": "Nieznana pojemność",
 +  "5279879db8e6f6ec": ["Kompaktuj automatycznie po osiągnięciu ", ["tokens"], " tokenów"],
 +  "ab10c4cdfe1b9035": "Kompaktowanie kontekstu…",
@@ -2049,10 +2556,101 @@ index 53122c08a..a23860c2f 100644
 +  "b35f3e01cce70c76": "Resetuj",
 +  "869247bb98f5e773": "Otwieraj kontekst na komputerze",
 +  "284bf625b291d509": "Użyj motywu Black Squadron",
-+  "f401c404eb513afd": "Nie udało się zastosować motywu."
++  "f401c404eb513afd": "Nie udało się zastosować motywu.",
++  "9e4c81549edced4c": "Wróć do aktywności na żywo",
++  "1a28c94d22ffa632": "Zakończ odtwarzanie",
++  "d86f0a718928dfd3": "Polecenie testowe zakończyło się błędem",
++  "11d1bcee559817f3": "Sprawdzanie zakończyło się błędem",
++  "8f441a6d749b324d": "Kompilacja zakończyła się błędem",
++  "b2426053f6d4031e": "Cofnij odrzucenie",
++  "61cb4cc74afdeddd": ["Kod wyjścia ", ["code"]],
++  "4b4347a583a51a97": "Wymaga Twojej uwagi",
++  "9df697d5f989cd8f": "Ten projekt",
++  "0fb8f50290529fe7": "Znajdź projekt lub wątek",
++  "8bf3cbc32c037854": "Brak oczekujących próśb.",
++  "1540ffbf659dfe1f": "Brak pasujących wątków.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Odtwarzanie w trybie tylko do odczytu",
++  "a47b48f0653f853f": "Zarejestrowane kroki",
++  "0da9519a8485f42d": "Odtwórz",
++  "5545c1e0456bcd9c": "Poprzedni krok",
++  "ef874014ac1e92fd": "Pozycja odtwarzania",
++  "aeb981d8559be27f": "Następny krok",
++  "d5472fb237e1108b": "Przed",
++  "4a1d00840b0aa818": "Po",
++  "008f3751a1dba8b2": "Najnowszy stan",
++  "a02c11fa8dd79474": "Migawki kontekstu",
++  "58cd0a8dd217164d": ["Liczba tokenów pozostałych w oknie: ", ["tokens"]],
++  "dc32d5ac75fb34c6": "Osiągnięto próg automatycznego kompaktowania",
++  "8dec6f69a66edd6a": ["Liczba tokenów do automatycznego kompaktowania: ", ["tokens"]],
++  "cfd7d638d69f8d38": "Ostatni raport dostawcy przed kompaktowaniem.",
++  "dcd2f53b007a944f": ["Kompaktowanie zwolniło ", ["tokens"], " tokenów."],
++  "c9f1678261e0d791": ["Od kompaktowania użycie wzrosło o ", ["tokens"], " tokenów."],
++  "b549370af4966cdf": "Co zachowano?",
++  "192289fafcede4b9": "Raporty o tokenach nie pokazują, co zachował dostawca. Przed kontynuowaniem dołącz ponownie ważne instrukcje lub pliki z rozmowy.",
++  "5c335244e814de74": ["Od ", ["min"], " do ", ["max"]],
++  "d7d977e1bbb8fbf2": [
++    ["name"],
++    " według zarejestrowanej osi „",
++    ["axis"],
++    "” dla wybranych uruchomień"
++  ],
++  "36b0ebfa003d4bbc": ["Wartość bazowa ", ["value"]],
++  "30b8c84f89f91e10": ["Wartość wariantu ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Przeglądaj zarejestrowane kroki wspólne dla obu uruchomień",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", wartość bazowa ",
++    ["baseline"],
++    ", wartość wariantu ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [
++    ["delta"],
++    " w ostatnim wspólnym punkcie osi „",
++    ["axis"],
++    "” (",
++    ["step"],
++    ")"
++  ],
++  "40ad5b4f71b2589f": "Wartość wariantu minus wartość bazowa",
++  "9531ddbe9a33fa43": "Widoczne fragmenty nie zawierają próbek z tej samej pozycji dla tego wskaźnika.",
++  "635552def7a6467c": "Do porównania potrzebne jest to samo jawnie określone pole kroku w obu dziennikach.",
++  "5629428212abf8cc": "Numer kroku się cofnął. Porównanie wykorzystuje najnowszy widoczny fragment każdego dziennika.",
++  "f7d5e92119c53249": "Dziennik został przycięty. Późniejsze próbki mogą zmienić wynik w ostatnim wspólnym kroku.",
++  "8b40c0280998690e": "Sprzeczne wartości",
++  "67a4306f63167761": "Współczynnik uczenia",
++  "4d4b8533641b5797": "Ziarno losowości",
++  "9eff06662eca0f31": "Użyj wartości z dziennika",
++  "b84ad3ead6c00a38": "Dostępne wartości ziarna losowości są zgodne. Jedna para wyników nie wystarcza, by wiarygodnie potwierdzić poprawę.",
++  "d095396336d23c42": "Dostępne wartości ziarna losowości się różnią. Zmierzona różnica może wynikać z użycia innego ziarna.",
++  "62816100c280e442": "Nie udało się potwierdzić zgodności ziarna losowości na podstawie wczytanych źródeł.",
++  "ad7bde0491675a89": "Parametr",
++  "9533a27c98bd38bb": "Wersja bazowa",
++  "10666fa924280984": "Wariant",
++  "b6bd87c095e9b549": "Porównaj pliki konfiguracji uruchomień",
++  "19f0064c254771c5": "Konfiguracja wersji bazowej",
++  "744382857532c38c": "Konfiguracja wariantu",
++  "71ee9c248aaff9e1": "Niektóre wybrane wartości konfiguracji są niedostępne. Plik może się jeszcze wczytywać lub nie udało się go odczytać w całości.",
++  "97dfa94e7afe903f": "Wartości pochodzą z dzienników i wybranych plików konfiguracji. Sprawdź, czy każde uruchomienie korzystało z przypisanej mu konfiguracji.",
++  "926eb8616be45470": "Wskaźnik do porównania",
++  "fef55a15bbefcb05": "Wybrane dzienniki nie mają wspólnych serii wartości liczbowych.",
++  "366a99d5fb26d2c8": "Porównaj uruchomienia",
++  "a3784b83f94e7cda": "Zamień uruchomienia miejscami",
++  "0d675f79af982920": "Dziennik wersji bazowej",
++  "5252ce9dff48ab35": "Dziennik wariantu",
++  "a602772750c40b5c": "Do porównania wyników potrzebne są oba dzienniki. Jeden może się jeszcze wczytywać lub nie udało się go odczytać.",
++  "7f5b62b221ec6409": "Wszystkie wskaźniki i pliki uruchomienia",
++  "d7fd5405856262ab": "Skrzynka odbiorcza",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Artykuł",
++  "82023624c4eb35c4": "Pokazuj nieudane sprawdzenia obok pola wiadomości"
  }
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index 896950203..1f6d945e4 100644
+index 896950203..986d7d0cb 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
 @@ -21394,7 +21394,6 @@
@@ -2063,7 +2661,7 @@ index 896950203..1f6d945e4 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -23457,5 +23456,203 @@
+@@ -23457,5 +23456,280 @@
    "66825eec862c9c1c": "Ative apenas o que você quiser testar. Você pode desativar qualquer um deles aqui depois.",
    "454bb336dd9f898e": "Voltar",
    "0cba1f5dd57f69fe": "Entendi",
@@ -2167,7 +2765,6 @@ index 896950203..1f6d945e4 100644
 +  "383a32ce311eaaf0": [["min"], " a ", ["max"], " · passos ", ["from"], " a ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " em um eixo de passos comum (execuções: ", ["count"], ")"],
 +  "4edd412fbd00df52": "Esta conversa não tem uma pasta de trabalho para ler execuções.",
-+  "f1f5794b0b2e62cf": "Encontre logs escalares (.csv, .tsv, .jsonl) para comparar",
 +  "f1a514c4070e3887": "Encontrar logs de execução",
 +  "8d1decc3cb49f950": "Nenhum log escalar encontrado. Tente o nome de uma pasta de execução.",
 +  "140c8750a390bd52": "Escolha até seis logs. Métricas com o mesmo nome são desenhadas juntas em um eixo de passos.",
@@ -2257,7 +2854,6 @@ index 896950203..1f6d945e4 100644
 +  "17633790e9ab99c7": "O provedor ainda não informou o uso do contexto.",
 +  "861d821b6f30ad27": [["used"], " tokens usados"],
 +  "3fa4196fe691c4be": [["used"], " de ", ["capacity"], " tokens"],
-+  "5ae1b29209dddc03": [["tokens"], " tokens restantes"],
 +  "88b58bdec674606b": "Capacidade desconhecida",
 +  "5279879db8e6f6ec": ["Compactar automaticamente ao atingir ", ["tokens"], " tokens"],
 +  "ab10c4cdfe1b9035": "Compactando o contexto…",
@@ -2266,10 +2862,89 @@ index 896950203..1f6d945e4 100644
 +  "b35f3e01cce70c76": "Redefinir",
 +  "869247bb98f5e773": "Abrir contexto no computador",
 +  "284bf625b291d509": "Usar tema Black Squadron",
-+  "f401c404eb513afd": "Não foi possível aplicar o tema."
++  "f401c404eb513afd": "Não foi possível aplicar o tema.",
++  "9e4c81549edced4c": "Voltar à atividade ao vivo",
++  "1a28c94d22ffa632": "Sair da reprodução",
++  "d86f0a718928dfd3": "Falha no comando de teste",
++  "11d1bcee559817f3": "Falha na verificação",
++  "8f441a6d749b324d": "Falha na compilação",
++  "b2426053f6d4031e": "Desfazer dispensa",
++  "61cb4cc74afdeddd": ["Código de saída ", ["code"]],
++  "4b4347a583a51a97": "Precisa da sua atenção",
++  "9df697d5f989cd8f": "Este projeto",
++  "0fb8f50290529fe7": "Encontrar um projeto ou uma thread",
++  "8bf3cbc32c037854": "Nenhuma solicitação pendente.",
++  "1540ffbf659dfe1f": "Nenhuma thread correspondente.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Reprodução somente leitura",
++  "a47b48f0653f853f": "Etapas registradas",
++  "0da9519a8485f42d": "Iniciar reprodução",
++  "5545c1e0456bcd9c": "Etapa anterior",
++  "ef874014ac1e92fd": "Posição da reprodução",
++  "aeb981d8559be27f": "Próxima etapa",
++  "d5472fb237e1108b": "Antes",
++  "4a1d00840b0aa818": "Depois",
++  "008f3751a1dba8b2": "Mais recente",
++  "a02c11fa8dd79474": "Instantâneos do contexto",
++  "58cd0a8dd217164d": ["Restam ", ["tokens"], " tokens na janela"],
++  "dc32d5ac75fb34c6": "Limite de compactação automática atingido",
++  "8dec6f69a66edd6a": ["Faltam ", ["tokens"], " tokens para a compactação automática"],
++  "cfd7d638d69f8d38": "Último relatório do provedor antes da compactação.",
++  "dcd2f53b007a944f": ["A compactação liberou ", ["tokens"], " tokens."],
++  "c9f1678261e0d791": ["O uso aumentou em ", ["tokens"], " tokens desde a compactação."],
++  "b549370af4966cdf": "O que foi mantido?",
++  "192289fafcede4b9": "Os relatórios de tokens não mostram o que o provedor manteve. Anexe novamente as instruções ou os arquivos importantes da conversa antes de continuar.",
++  "5c335244e814de74": ["De ", ["min"], " a ", ["max"]],
++  "d7d977e1bbb8fbf2": [["name"], " por ", ["axis"], " registrado nas execuções selecionadas"],
++  "36b0ebfa003d4bbc": ["Referência ", ["value"]],
++  "30b8c84f89f91e10": ["Candidata ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Explorar etapas registradas em ambas as execuções",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", referência ",
++    ["baseline"],
++    ", candidata ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [["delta"], " no último ponto de ", ["axis"], " em comum (", ["step"], ")"],
++  "40ad5b4f71b2589f": "Candidata menos referência",
++  "9531ddbe9a33fa43": "Não há amostras exatamente coincidentes nos trechos visíveis para esta métrica.",
++  "635552def7a6467c": "Um resultado pareado exige o mesmo campo explícito de etapa nos dois logs.",
++  "5629428212abf8cc": "O número de etapa retrocedeu. A comparação usa o trecho visível mais recente de cada log.",
++  "f7d5e92119c53249": "Um log foi truncado. Amostras posteriores podem alterar o último resultado em comum.",
++  "8b40c0280998690e": "Valores conflitantes",
++  "67a4306f63167761": "Taxa de aprendizagem",
++  "4d4b8533641b5797": "Semente aleatória",
++  "9eff06662eca0f31": "Usar valores registrados",
++  "b84ad3ead6c00a38": "As sementes disponíveis coincidem. Um único par de resultados é insuficiente para confirmar uma melhora com segurança.",
++  "d095396336d23c42": "As sementes disponíveis são diferentes. A diferença medida pode ser efeito da semente.",
++  "62816100c280e442": "Não foi possível confirmar que as sementes coincidem nas fontes carregadas.",
++  "ad7bde0491675a89": "Parâmetro",
++  "9533a27c98bd38bb": "Referência",
++  "10666fa924280984": "Candidata",
++  "b6bd87c095e9b549": "Comparar arquivos de configuração das execuções",
++  "19f0064c254771c5": "Configuração da referência",
++  "744382857532c38c": "Configuração da candidata",
++  "71ee9c248aaff9e1": "Alguns valores de configuração selecionados estão indisponíveis. O arquivo pode ainda estar carregando ou não ter sido lido por completo.",
++  "97dfa94e7afe903f": "Os valores vêm dos logs e dos arquivos de configuração selecionados. Confira se cada execução usou sua respectiva configuração.",
++  "926eb8616be45470": "Métrica para comparar",
++  "fef55a15bbefcb05": "Os logs selecionados não têm séries numéricas em comum.",
++  "366a99d5fb26d2c8": "Comparar execuções",
++  "a3784b83f94e7cda": "Trocar execuções",
++  "0d675f79af982920": "Log da referência",
++  "5252ce9dff48ab35": "Log da candidata",
++  "a602772750c40b5c": "Os resultados pareados exigem os dois logs. Um deles pode ainda estar carregando ou não ter sido lido.",
++  "7f5b62b221ec6409": "Todas as métricas e arquivos da execução",
++  "d7fd5405856262ab": "Caixa de entrada",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Artigo",
++  "82023624c4eb35c4": "Mostrar verificações com falha perto do editor de mensagens"
  }
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 5a61b0ff2..50b44d7df 100644
+index 5a61b0ff2..260bb2059 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
 @@ -22753,7 +22753,6 @@
@@ -2280,7 +2955,7 @@ index 5a61b0ff2..50b44d7df 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -24975,5 +24974,203 @@
+@@ -24975,5 +24974,280 @@
    "66825eec862c9c1c": "Включайте только то, что хотите попробовать. Позже любую из них можно выключить здесь.",
    "454bb336dd9f898e": "Назад",
    "0cba1f5dd57f69fe": "Понятно",
@@ -2384,7 +3059,6 @@ index 5a61b0ff2..50b44d7df 100644
 +  "383a32ce311eaaf0": [["min"], " – ", ["max"], " · шаги ", ["from"], " – ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " на общей оси шагов (запусков: ", ["count"], ")"],
 +  "4edd412fbd00df52": "У этой ветки нет рабочей папки для чтения запусков.",
-+  "f1f5794b0b2e62cf": "Найдите скалярные журналы (.csv, .tsv, .jsonl) для сравнения",
 +  "f1a514c4070e3887": "Найти журналы запусков",
 +  "8d1decc3cb49f950": "Подходящих скалярных журналов нет. Попробуйте имя папки запуска.",
 +  "140c8750a390bd52": "Выберите до шести журналов. Метрики с одинаковым именем рисуются вместе на одной оси шагов.",
@@ -2474,7 +3148,6 @@ index 5a61b0ff2..50b44d7df 100644
 +  "17633790e9ab99c7": "Поставщик ещё не сообщил об использовании контекста.",
 +  "861d821b6f30ad27": [["used"], " — использовано токенов"],
 +  "3fa4196fe691c4be": [["used"], " из ", ["capacity"], " токенов"],
-+  "5ae1b29209dddc03": [["tokens"], " — осталось токенов"],
 +  "88b58bdec674606b": "Ёмкость неизвестна",
 +  "5279879db8e6f6ec": ["Автосжатие при достижении ", ["tokens"], " токенов"],
 +  "ab10c4cdfe1b9035": "Сжатие контекста…",
@@ -2483,10 +3156,89 @@ index 5a61b0ff2..50b44d7df 100644
 +  "b35f3e01cce70c76": "Сбросить",
 +  "869247bb98f5e773": "Открывать контекст на компьютере",
 +  "284bf625b291d509": "Применить тему Black Squadron",
-+  "f401c404eb513afd": "Не удалось применить тему."
++  "f401c404eb513afd": "Не удалось применить тему.",
++  "9e4c81549edced4c": "Вернуться к текущей активности",
++  "1a28c94d22ffa632": "Выйти из воспроизведения",
++  "d86f0a718928dfd3": "Команда запуска тестов завершилась ошибкой",
++  "11d1bcee559817f3": "Проверка не прошла",
++  "8f441a6d749b324d": "Сборка завершилась ошибкой",
++  "b2426053f6d4031e": "Отменить скрытие",
++  "61cb4cc74afdeddd": ["Код завершения ", ["code"]],
++  "4b4347a583a51a97": "Требуется ваше внимание",
++  "9df697d5f989cd8f": "Этот проект",
++  "0fb8f50290529fe7": "Найти проект или тред",
++  "8bf3cbc32c037854": "Нет ожидающих запросов.",
++  "1540ffbf659dfe1f": "Подходящих тредов нет.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Воспроизведение в режиме чтения",
++  "a47b48f0653f853f": "Записанные шаги",
++  "0da9519a8485f42d": "Начать воспроизведение",
++  "5545c1e0456bcd9c": "Предыдущий шаг",
++  "ef874014ac1e92fd": "Позиция воспроизведения",
++  "aeb981d8559be27f": "Следующий шаг",
++  "d5472fb237e1108b": "До",
++  "4a1d00840b0aa818": "После",
++  "008f3751a1dba8b2": "Последний",
++  "a02c11fa8dd79474": "Снимки контекста",
++  "58cd0a8dd217164d": ["В окне осталось токенов: ", ["tokens"]],
++  "dc32d5ac75fb34c6": "Достигнут порог автосжатия",
++  "8dec6f69a66edd6a": ["Осталось токенов до автосжатия: ", ["tokens"]],
++  "cfd7d638d69f8d38": "Последний отчёт провайдера перед сжатием.",
++  "dcd2f53b007a944f": ["Сжатие освободило токены (", ["tokens"], ")."],
++  "c9f1678261e0d791": ["Прирост использования после сжатия: ", ["tokens"], " токенов."],
++  "b549370af4966cdf": "Что сохранилось?",
++  "192289fafcede4b9": "Отчёты о токенах не показывают, какие данные сохранил провайдер. Перед продолжением снова приложите важные инструкции или файлы из разговора.",
++  "5c335244e814de74": ["От ", ["min"], " до ", ["max"]],
++  "d7d977e1bbb8fbf2": [["name"], " по оси «", ["axis"], "» для выбранных запусков"],
++  "36b0ebfa003d4bbc": ["Базовое значение ", ["value"]],
++  "30b8c84f89f91e10": ["Значение кандидата ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Просмотреть записанные шаги, общие для обоих запусков",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", базовое значение ",
++    ["baseline"],
++    ", значение кандидата ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [["delta"], " в последней общей точке оси «", ["axis"], "» (", ["step"], ")"],
++  "40ad5b4f71b2589f": "Значение кандидата минус базовое значение",
++  "9531ddbe9a33fa43": "В видимых отрезках нет точных совпадений точек замера для этой метрики.",
++  "635552def7a6467c": "Для парного сравнения в обоих журналах должно быть одно и то же явно заданное поле шага.",
++  "5629428212abf8cc": "Номер шага уменьшился. Для сравнения используется последний видимый отрезок каждого журнала.",
++  "f7d5e92119c53249": "Один журнал обрезан. Более поздние замеры могут изменить результат на последнем общем шаге.",
++  "8b40c0280998690e": "Противоречащие значения",
++  "67a4306f63167761": "Скорость обучения",
++  "4d4b8533641b5797": "Начальное значение генератора",
++  "9eff06662eca0f31": "Использовать значения из журналов",
++  "b84ad3ead6c00a38": "Доступные начальные значения генератора совпадают. Одной пары результатов недостаточно, чтобы надёжно подтвердить улучшение.",
++  "d095396336d23c42": "Доступные начальные значения генератора различаются. Измеренная разница может быть связана с этими значениями.",
++  "62816100c280e442": "По загруженным источникам не удалось подтвердить совпадение начальных значений генератора.",
++  "ad7bde0491675a89": "Параметр",
++  "9533a27c98bd38bb": "Базовый запуск",
++  "10666fa924280984": "Кандидат",
++  "b6bd87c095e9b549": "Сравнить файлы конфигурации запусков",
++  "19f0064c254771c5": "Базовая конфигурация",
++  "744382857532c38c": "Конфигурация кандидата",
++  "71ee9c248aaff9e1": "Некоторые значения из выбранной конфигурации недоступны. Возможно, файл ещё загружается или его не удалось прочитать целиком.",
++  "97dfa94e7afe903f": "Значения взяты из журналов и выбранных файлов конфигурации. Проверьте, что каждый запуск использовал соответствующую конфигурацию.",
++  "926eb8616be45470": "Метрика для сравнения",
++  "fef55a15bbefcb05": "В выбранных журналах нет общих числовых рядов.",
++  "366a99d5fb26d2c8": "Сравнить запуски",
++  "a3784b83f94e7cda": "Поменять запуски местами",
++  "0d675f79af982920": "Журнал базового запуска",
++  "5252ce9dff48ab35": "Журнал кандидата",
++  "a602772750c40b5c": "Для парного сравнения нужны оба журнала. Возможно, один из них ещё загружается или его не удалось прочитать.",
++  "7f5b62b221ec6409": "Все метрики и файлы запуска",
++  "d7fd5405856262ab": "Входящие",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Статья",
++  "82023624c4eb35c4": "Показывать непройденные проверки рядом с полем ввода"
  }
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index afda93f8a..c1a6b7e0a 100644
+index afda93f8a..b9e5277cd 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
 @@ -21262,7 +21262,6 @@
@@ -2497,7 +3249,7 @@ index afda93f8a..c1a6b7e0a 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -23289,5 +23288,203 @@
+@@ -23289,5 +23288,287 @@
    "66825eec862c9c1c": "Slå bara på det du vill prova. Du kan stänga av dem här senare.",
    "454bb336dd9f898e": "Tillbaka",
    "0cba1f5dd57f69fe": "Jag förstår",
@@ -2601,7 +3353,6 @@ index afda93f8a..c1a6b7e0a 100644
 +  "383a32ce311eaaf0": [["min"], " till ", ["max"], " · steg ", ["from"], " till ", ["to"]],
 +  "5880701135d2e0ac": [["name"], " på en gemensam stegaxel (körningar: ", ["count"], ")"],
 +  "4edd412fbd00df52": "Den här tråden har ingen arbetsmapp att läsa körningar från.",
-+  "f1f5794b0b2e62cf": "Hitta skalärloggar (.csv, .tsv, .jsonl) att jämföra",
 +  "f1a514c4070e3887": "Hitta körningsloggar",
 +  "8d1decc3cb49f950": "Inga skalärloggar matchar. Prova namnet på en körningsmapp.",
 +  "140c8750a390bd52": "Välj upp till sex loggar. Mätvärden med samma namn ritas tillsammans på en stegaxel.",
@@ -2691,7 +3442,6 @@ index afda93f8a..c1a6b7e0a 100644
 +  "17633790e9ab99c7": "Leverantören har ännu inte rapporterat kontextanvändningen.",
 +  "861d821b6f30ad27": [["used"], " token använda"],
 +  "3fa4196fe691c4be": [["used"], " av ", ["capacity"], " token"],
-+  "5ae1b29209dddc03": [["tokens"], " token kvar"],
 +  "88b58bdec674606b": "Okänd kapacitet",
 +  "5279879db8e6f6ec": ["Komprimera automatiskt vid ", ["tokens"], " token"],
 +  "ab10c4cdfe1b9035": "Komprimerar kontext…",
@@ -2700,10 +3450,96 @@ index afda93f8a..c1a6b7e0a 100644
 +  "b35f3e01cce70c76": "Återställ",
 +  "869247bb98f5e773": "Öppna kontext på datorn",
 +  "284bf625b291d509": "Använd temat Black Squadron",
-+  "f401c404eb513afd": "Det gick inte att använda temat."
++  "f401c404eb513afd": "Det gick inte att använda temat.",
++  "9e4c81549edced4c": "Återgå till liveaktivitet",
++  "1a28c94d22ffa632": "Avsluta uppspelning",
++  "d86f0a718928dfd3": "Testkommandot misslyckades",
++  "11d1bcee559817f3": "Kontrollen misslyckades",
++  "8f441a6d749b324d": "Bygget misslyckades",
++  "b2426053f6d4031e": "Ångra döljning",
++  "61cb4cc74afdeddd": ["Avslutningskod ", ["code"]],
++  "4b4347a583a51a97": "Behöver din uppmärksamhet",
++  "9df697d5f989cd8f": "Det här projektet",
++  "0fb8f50290529fe7": "Hitta ett projekt eller en tråd",
++  "8bf3cbc32c037854": "Inga väntande förfrågningar.",
++  "1540ffbf659dfe1f": "Inga matchande trådar.",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "Skrivskyddad uppspelning",
++  "a47b48f0653f853f": "Inspelade steg",
++  "0da9519a8485f42d": "Spela upp",
++  "5545c1e0456bcd9c": "Föregående steg",
++  "ef874014ac1e92fd": "Uppspelningsposition",
++  "aeb981d8559be27f": "Nästa steg",
++  "d5472fb237e1108b": "Före",
++  "4a1d00840b0aa818": "Efter",
++  "008f3751a1dba8b2": "Senaste",
++  "a02c11fa8dd79474": "Kontextögonblicksbilder",
++  "58cd0a8dd217164d": [["tokens"], " token kvar i fönstret"],
++  "dc32d5ac75fb34c6": "Gränsen för automatisk komprimering har nåtts",
++  "8dec6f69a66edd6a": [["tokens"], " token till automatisk komprimering"],
++  "cfd7d638d69f8d38": "Leverantörens senaste rapport före komprimeringen.",
++  "dcd2f53b007a944f": ["Komprimeringen frigjorde ", ["tokens"], " token."],
++  "c9f1678261e0d791": ["Användningen har ökat med ", ["tokens"], " token sedan komprimeringen."],
++  "b549370af4966cdf": "Vad sparades?",
++  "192289fafcede4b9": "Tokenrapporterna visar inte vad leverantören behöll. Bifoga viktiga instruktioner eller filer från konversationen igen innan du fortsätter.",
++  "5c335244e814de74": [["min"], " till ", ["max"]],
++  "d7d977e1bbb8fbf2": [["name"], " efter registrerad ", ["axis"], " för de valda körningarna"],
++  "36b0ebfa003d4bbc": ["Baslinje ", ["value"]],
++  "30b8c84f89f91e10": ["Kandidat ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "Utforska registrerade steg som finns i båda körningarna",
++  "e45346b0fe501d02": [
++    ["axis"],
++    " ",
++    ["step"],
++    ", baslinje ",
++    ["baseline"],
++    ", kandidat ",
++    ["candidate"]
++  ],
++  "8b58da1f37dd4482": [
++    ["delta"],
++    " vid sista gemensamma mätpunkten på axeln ",
++    ["axis"],
++    " (",
++    ["step"],
++    ")"
++  ],
++  "40ad5b4f71b2589f": "Kandidat minus baslinje",
++  "9531ddbe9a33fa43": "De synliga avsnitten har inga mätpunkter på samma steg för det här måttet.",
++  "635552def7a6467c": "För en parvis jämförelse måste båda loggarna ha samma uttryckliga stegfält.",
++  "5629428212abf8cc": "Stegnumret sjönk. Jämförelsen använder det senaste synliga avsnittet i varje logg.",
++  "f7d5e92119c53249": "En logg har kortats av. Senare mätvärden kan ändra resultatet vid det sista gemensamma steget.",
++  "8b40c0280998690e": "Motstridiga värden",
++  "67a4306f63167761": "Inlärningstakt",
++  "4d4b8533641b5797": "Slumpfrö",
++  "9eff06662eca0f31": "Använd loggade värden",
++  "b84ad3ead6c00a38": "De tillgängliga slumpfröna stämmer överens. Ett enda par resultat räcker inte för att bekräfta en förbättring.",
++  "d095396336d23c42": "De tillgängliga slumpfröna skiljer sig åt. Den uppmätta skillnaden kan bero på slumpfröet.",
++  "62816100c280e442": "Det gick inte att bekräfta att slumpfröna stämmer överens utifrån de inlästa källorna.",
++  "ad7bde0491675a89": "Parameter",
++  "9533a27c98bd38bb": "Baslinje",
++  "10666fa924280984": "Kandidat",
++  "b6bd87c095e9b549": "Jämför körningarnas konfigurationsfiler",
++  "19f0064c254771c5": "Baslinjens konfiguration",
++  "744382857532c38c": "Kandidatens konfiguration",
++  "71ee9c248aaff9e1": "Vissa valda konfigurationsvärden är inte tillgängliga. Filen kanske fortfarande läses in eller gick inte att läsa i sin helhet.",
++  "97dfa94e7afe903f": "Värdena kommer från loggarna och de valda konfigurationsfilerna. Kontrollera att varje körning använde rätt konfiguration.",
++  "926eb8616be45470": "Mätvärde att jämföra",
++  "fef55a15bbefcb05": "De valda loggarna har inga gemensamma numeriska serier.",
++  "366a99d5fb26d2c8": "Jämför körningar",
++  "a3784b83f94e7cda": "Byt plats på körningarna",
++  "0d675f79af982920": "Baslinjens logg",
++  "5252ce9dff48ab35": "Kandidatens logg",
++  "a602772750c40b5c": "Båda loggarna behövs för att jämföra resultaten parvis. En logg kanske fortfarande läses in eller gick inte att läsa.",
++  "7f5b62b221ec6409": "Alla mätvärden och körningsfiler",
++  "d7fd5405856262ab": "Inkorg",
++  "aa35b2153c0dac51": "ML",
++  "5d685b10b8a7bfa0": "Artikel",
++  "82023624c4eb35c4": "Visa misslyckade kontroller vid inmatningsfältet"
  }
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index f81b15b52..b7dc6be27 100644
+index f81b15b52..5ccc58300 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
 @@ -19960,7 +19960,6 @@
@@ -2714,7 +3550,7 @@ index f81b15b52..b7dc6be27 100644
    "aba2fe3ecdb4e1ed": [
      [
        "count",
-@@ -21854,5 +21853,197 @@
+@@ -21854,5 +21853,266 @@
    "66825eec862c9c1c": "只开启你想尝试的功能。之后可以随时在这里关闭。",
    "454bb336dd9f898e": "返回",
    "0cba1f5dd57f69fe": "我明白了",
@@ -2818,7 +3654,6 @@ index f81b15b52..b7dc6be27 100644
 +  "383a32ce311eaaf0": [["min"], " 至 ", ["max"], " · 步骤 ", ["from"], " 至 ", ["to"]],
 +  "5880701135d2e0ac": ["共享步骤轴上的 ", ["name"], "（运行：", ["count"], "）"],
 +  "4edd412fbd00df52": "此会话没有可读取运行记录的工作区文件夹。",
-+  "f1f5794b0b2e62cf": "查找要比较的标量日志（.csv、.tsv、.jsonl）",
 +  "f1a514c4070e3887": "查找运行日志",
 +  "8d1decc3cb49f950": "没有匹配的标量日志。试试运行文件夹的名称。",
 +  "140c8750a390bd52": "最多选择六个日志。同名指标会画在同一条步骤轴上。",
@@ -2902,7 +3737,6 @@ index f81b15b52..b7dc6be27 100644
 +  "17633790e9ab99c7": "提供商尚未报告上下文用量。",
 +  "861d821b6f30ad27": [["used"], " 个令牌已使用"],
 +  "3fa4196fe691c4be": [["used"], "/", ["capacity"], " 个令牌"],
-+  "5ae1b29209dddc03": [["tokens"], " 个令牌剩余"],
 +  "88b58bdec674606b": "容量未知",
 +  "5279879db8e6f6ec": ["达到 ", ["tokens"], " 个令牌时自动压缩"],
 +  "ab10c4cdfe1b9035": "正在压缩上下文…",
@@ -2911,7 +3745,78 @@ index f81b15b52..b7dc6be27 100644
 +  "b35f3e01cce70c76": "重置",
 +  "869247bb98f5e773": "在桌面端打开上下文",
 +  "284bf625b291d509": "使用 Black Squadron 主题",
-+  "f401c404eb513afd": "无法应用主题。"
++  "f401c404eb513afd": "无法应用主题。",
++  "9e4c81549edced4c": "返回实时活动",
++  "1a28c94d22ffa632": "退出回放",
++  "d86f0a718928dfd3": "测试命令执行失败",
++  "11d1bcee559817f3": "检查失败",
++  "8f441a6d749b324d": "构建失败",
++  "b2426053f6d4031e": "撤销忽略",
++  "61cb4cc74afdeddd": ["退出码 ", ["code"]],
++  "4b4347a583a51a97": "需要你处理",
++  "9df697d5f989cd8f": "此项目",
++  "0fb8f50290529fe7": "查找项目或会话",
++  "8bf3cbc32c037854": "没有待处理的请求。",
++  "1540ffbf659dfe1f": "没有匹配的会话。",
++  "7c895416c76047b4": [["position"], " · ", ["label"]],
++  "948cf1434fe17598": "只读回放",
++  "a47b48f0653f853f": "已记录的步骤",
++  "0da9519a8485f42d": "开始回放",
++  "5545c1e0456bcd9c": "上一步",
++  "ef874014ac1e92fd": "回放位置",
++  "aeb981d8559be27f": "下一步",
++  "d5472fb237e1108b": "压缩前",
++  "4a1d00840b0aa818": "压缩后",
++  "008f3751a1dba8b2": "最新",
++  "a02c11fa8dd79474": "上下文快照",
++  "58cd0a8dd217164d": ["窗口中还剩 ", ["tokens"], " 个 token"],
++  "dc32d5ac75fb34c6": "已达到自动压缩阈值",
++  "8dec6f69a66edd6a": ["距离自动压缩还剩 ", ["tokens"], " 个 token"],
++  "cfd7d638d69f8d38": "压缩前服务提供方的最后一份报告。",
++  "dcd2f53b007a944f": ["压缩释放了 ", ["tokens"], " 个 token。"],
++  "c9f1678261e0d791": ["压缩后用量增加了 ", ["tokens"], " 个 token。"],
++  "b549370af4966cdf": "保留了哪些内容？",
++  "192289fafcede4b9": "Token 报告不会显示服务提供方保留了哪些内容。继续前，请重新附上会话中的重要指令或文件。",
++  "5c335244e814de74": [["min"], " 到 ", ["max"]],
++  "d7d977e1bbb8fbf2": ["所选运行中 ", ["name"], " 随已记录的 ", ["axis"], " 的变化"],
++  "36b0ebfa003d4bbc": ["基线 ", ["value"]],
++  "30b8c84f89f91e10": ["候选 ", ["value"]],
++  "f0db4138ad45d113": [["axis"], " ", ["step"]],
++  "ed202c7cec9f2511": "查看两次运行中都记录的步骤",
++  "e45346b0fe501d02": [["axis"], " ", ["step"], "，基线 ", ["baseline"], "，候选 ", ["candidate"]],
++  "8b58da1f37dd4482": ["最后一个共同的 ", ["axis"], "（", ["step"], "）处的差值为 ", ["delta"]],
++  "40ad5b4f71b2589f": "候选值减去基线值",
++  "9531ddbe9a33fa43": "可见的日志片段中，此指标没有位置完全一致的样本。",
++  "635552def7a6467c": "配对比较要求两份日志都显式记录同一个步数字段。",
++  "5629428212abf8cc": "步数出现回退。比较使用各日志中最新可见的片段。",
++  "f7d5e92119c53249": "一份日志已被截断。后续样本可能改变最后一个共同步骤的结果。",
++  "8b40c0280998690e": "数值冲突",
++  "67a4306f63167761": "学习率",
++  "4d4b8533641b5797": "随机种子",
++  "9eff06662eca0f31": "使用日志中的值",
++  "b84ad3ead6c00a38": "现有的随机种子一致。仅凭一组配对结果无法可靠地确认提升。",
++  "d095396336d23c42": "现有的随机种子不同。测得的差异可能源于随机种子。",
++  "62816100c280e442": "无法根据已加载的数据确认随机种子是否一致。",
++  "ad7bde0491675a89": "参数",
++  "9533a27c98bd38bb": "基线",
++  "10666fa924280984": "候选",
++  "b6bd87c095e9b549": "比较运行配置文件",
++  "19f0064c254771c5": "基线配置",
++  "744382857532c38c": "候选配置",
++  "71ee9c248aaff9e1": "部分选定的配置值不可用。文件可能仍在加载，也可能未能完整读取。",
++  "97dfa94e7afe903f": "这些值来自日志和选定的配置文件。请确认每次运行都使用了对应的配置。",
++  "926eb8616be45470": "要比较的指标",
++  "fef55a15bbefcb05": "所选日志没有共同的数值序列。",
++  "366a99d5fb26d2c8": "比较运行",
++  "a3784b83f94e7cda": "交换两次运行",
++  "0d675f79af982920": "基线日志",
++  "5252ce9dff48ab35": "候选日志",
++  "a602772750c40b5c": "配对比较需要两份日志。其中一份可能仍在加载，也可能无法读取。",
++  "7f5b62b221ec6409": "所有指标和运行文件",
++  "d7fd5405856262ab": "收件箱",
++  "aa35b2153c0dac51": "机器学习",
++  "5d685b10b8a7bfa0": "论文",
++  "82023624c4eb35c4": "在输入框旁显示失败的检查"
  }
 diff --git a/apps/web/src/index.css b/apps/web/src/index.css
 index 9d88a85a6..e826ba18b 100644
@@ -2935,7 +3840,7 @@ index 9d88a85a6..e826ba18b 100644
       badges, counters, keyboard hints and diagnostics tables. 2xs is 11px,
       3xs is 10px. Provider icon overlays use 4xs (8px) and 5xs (7px) to fit
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 4ebff8349..fa95346e1 100644
+index 4ebff8349..a0a8193b6 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
 @@ -381,7 +381,7 @@ function bootstrapTitlePlugin(): Plugin {
@@ -2943,7 +3848,7 @@ index 4ebff8349..fa95346e1 100644
          development,
        });
 -      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
-+      const title = formatAppDisplayName({ baseName: "Black Squadron", stageLabel });
++      const title = formatAppDisplayName({ baseName: "Black Squadron 1", stageLabel });
        return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
      },
    };

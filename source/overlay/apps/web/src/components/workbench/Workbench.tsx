@@ -14,6 +14,7 @@ import {
   BoxIcon,
   ChevronUpIcon,
   HistoryIcon,
+  InboxIcon,
   LibraryIcon,
   MicroscopeIcon,
   NotebookPenIcon,
@@ -29,6 +30,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 
+const Inbox = lazy(() => import("./Inbox"));
 const ThreadContext = lazy(() => import("./ThreadContext"));
 const AgentMap = lazy(() => import("./AgentMap"));
 const CatchUp = lazy(() => import("./CatchUp"));
@@ -39,6 +41,7 @@ const ProjectSkills = lazy(() => import("./ProjectSkills"));
 const Scratchpad = lazy(() => import("./Scratchpad"));
 
 const viewIcons = {
+  inbox: InboxIcon,
   context: OrbitIcon,
   "catch-up": HistoryIcon,
   map: BoxIcon,
@@ -88,6 +91,7 @@ export function Workbench({
   const wide = useMediaQuery("lg");
   const [chosen, setChosen] = useState<View | null | undefined>(undefined);
   const [runId, setRunId] = useState<string | null>(null);
+  const [focus, setFocus] = useLocalStorage("black-squadron:focus:v1", false, Schema.Boolean);
   const [prefs, save] = useLocalStorage("black-squadron:bar:v1", defaults, preferences);
   const { theme, setTheme } = useTheme();
   const [themeError, setThemeError] = useState(false);
@@ -100,7 +104,7 @@ export function Workbench({
       : chosen;
   const visible = ordered.filter(
     (item) =>
-      (hasThread || item === "notes" || item === "skills") &&
+      (hasThread || item === "inbox" || item === "notes" || item === "skills") &&
       (!prefs.hidden.includes(item) || item === view),
   );
   function move(index: number, delta: number) {
@@ -123,6 +127,7 @@ export function Workbench({
     setChosen(null);
   }
   const titles: Record<View, string> = {
+    inbox: gt`Inbox`,
     context: gt`Context`,
     "catch-up": gt`Catch me up`,
     map: gt`Agent map`,
@@ -140,9 +145,12 @@ export function Workbench({
   ]);
   const body = (current: View) => {
     switch (current) {
+      case "inbox":
+        return <Inbox threadRef={threadRef} close={collapse} />;
       case "context":
         return (
           <ThreadContext
+            threadRef={threadRef}
             snapshot={contextWindow}
             isCompacting={isCompacting}
             simulated={providerInstanceId === "devReplay"}
@@ -196,38 +204,50 @@ export function Workbench({
     <div className="@container/workbench shrink-0 border-y border-workbench-rule bg-workbench-paper text-workbench-ink">
       <nav
         aria-label={gt`Workbench`}
-        className="mx-auto grid max-w-[100rem] grid-cols-5 items-stretch gap-x-1 px-1.5 @3xl/workbench:flex sm:px-(--workspace-gutter-start)"
+        className="mx-auto flex max-w-[100rem] items-stretch gap-x-1 px-1.5 sm:px-(--workspace-gutter-start)"
       >
-        {visible.map((item) => {
-          const Icon = viewIcons[item];
-          return (
-            <button
-              type="button"
-              key={item}
-              ref={view === item ? activeButton : undefined}
-              aria-pressed={view === item}
-              aria-controls={view === item ? panelId : undefined}
-              onClick={() => setChosen(view === item ? null : item)}
-              className={cn(
-                "inline-flex min-h-10 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 border-b-2 border-transparent px-1 py-1 text-center text-2xs leading-tight font-medium outline-none motion-safe:transition-colors hover:bg-workbench-hover focus-visible:ring-2 focus-visible:ring-workbench-focus focus-visible:ring-inset @3xl/workbench:text-xs @5xl/workbench:flex-row @5xl/workbench:gap-1.5",
-                view === item &&
-                  "border-workbench-beam bg-workbench-selected/30 text-workbench-focus",
-              )}
-            >
-              <Icon aria-hidden="true" className="size-3.5 shrink-0" />
-              <span>
-                {titles[item]}
-                {item === "context" &&
-                  contextWindow?.usedPercentage != null &&
-                  providerInstanceId !== "devReplay" && (
-                    <span className="ms-1 font-mono text-xs tabular-nums">
-                      {Math.round(contextWindow.usedPercentage)}%
-                    </span>
-                  )}
-              </span>
-            </button>
-          );
-        })}
+        <div
+          className={cn(
+            "grid flex-1 min-w-0 @4xl/workbench:flex",
+            visible.length <= 3 || visible.length === 6
+              ? "grid-cols-3"
+              : visible.length === 4 || visible.length === 7 || visible.length === 8
+                ? "grid-cols-4"
+                : "grid-cols-4 @sm/workbench:grid-cols-5",
+          )}
+        >
+          {visible.map((item) => {
+            const Icon = viewIcons[item];
+            return (
+              <button
+                type="button"
+                key={item}
+                ref={view === item ? activeButton : undefined}
+                aria-pressed={view === item}
+                aria-controls={view === item ? panelId : undefined}
+                onClick={() => setChosen(view === item ? null : item)}
+                className={cn(
+                  "inline-flex min-h-10 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 border-b-2 border-transparent py-1 text-center @md/workbench:px-1 text-2xs leading-tight font-medium outline-none motion-safe:transition-colors hover:bg-workbench-hover focus-visible:ring-2 focus-visible:ring-workbench-focus focus-visible:ring-inset @3xl/workbench:text-xs @6xl/workbench:flex-row @6xl/workbench:gap-1.5",
+                  view === item &&
+                    "border-workbench-beam bg-workbench-selected/30 text-workbench-focus",
+                )}
+              >
+                <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="min-w-0 wrap-anywhere">
+                  {titles[item]}
+                  {item === "context" &&
+                    contextWindow?.usedPercentage != null &&
+                    providerInstanceId !== "devReplay" &&
+                    providerInstanceId !== "pi" && (
+                      <span className="ms-1 font-mono text-xs tabular-nums">
+                        {Math.round(contextWindow.usedPercentage)}%
+                      </span>
+                    )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
         <Popover>
           <PopoverTrigger
             aria-label={gt`Customize bar`}
@@ -243,9 +263,39 @@ export function Workbench({
                 variant="ghost"
                 onClick={() => {
                   save(defaults);
+                  setFocus(false);
                   setChosen(null);
                 }}
               >{gt`Reset`}</Button>
+            </div>
+            <div className="flex flex-wrap gap-1 pb-2">
+              {(
+                [
+                  [gt`ML`, ["training", "context", "map", "notes", "inbox", "diagrams"]],
+                  [gt`Paper`, ["research", "critic", "notes", "catch-up", "inbox", "context"]],
+                  [
+                    gt`Build`,
+                    ["inbox", "map", "catch-up", "diagrams", "skills", "context", "notes"],
+                  ],
+                ] as const
+              ).map(([name, items]) => (
+                <Button
+                  size="sm"
+                  key={name}
+                  variant="outline"
+                  onClick={() => {
+                    const order: View[] = [...items];
+                    save({
+                      ...prefs,
+                      order: [...order, ...views.filter((v) => !order.includes(v))],
+                      hidden: views.filter((v) => !order.includes(v)),
+                    });
+                    setChosen(null);
+                  }}
+                >
+                  {name}
+                </Button>
+              ))}
             </div>
             {ordered.map((item, index) => {
               const Icon = viewIcons[item];
@@ -296,6 +346,10 @@ export function Workbench({
               />
               {gt`Open context on desktop`}
             </label>
+            <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+              <Checkbox checked={focus} onCheckedChange={setFocus} />
+              {gt`Show failed checks near the composer`}
+            </label>
             <Button
               variant="outline"
               size="sm"
@@ -318,7 +372,7 @@ export function Workbench({
           aria-labelledby={headingId}
           className={cn(
             "overflow-y-auto border-t border-workbench-rule scrollbar-gutter-both",
-            view === "map" || view === "diagrams"
+            view === "map" || view === "diagrams" || view === "training"
               ? "max-h-[min(62dvh,39rem)]"
               : "max-h-[min(51dvh,34rem)]",
           )}

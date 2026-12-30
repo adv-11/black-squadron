@@ -55,7 +55,7 @@ export function partKindLabel(kind: string, resolve: MessageResolver = m): strin
 
 // Only commands that are unambiguously a test runner invocation become Test parts.
 const TEST_COMMAND =
-  /^(?:(?:npx|pnpm exec|bunx)\s+)?(?:vitest|jest|pytest|mocha|python(?:3)? -m pytest|go test|cargo test|playwright test)(?:[\s;|&]|$)/iu;
+  /^(?:(?:npx|pnpm exec|bunx)\s+)?(?:vitest|jest|pytest|mocha|python(?:3)? -m (?:pytest|unittest)|uv run pytest|go test|cargo test|playwright test)(?:[\s;|&]|$)/iu;
 
 const POWERSHELL_COMMAND =
   /^(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?:NoProfile|NoLogo|NonInteractive))*\s+-(?:Command|c)\s+(?=[^"'\s])/iu;
@@ -76,7 +76,7 @@ function shellWord(text: string): string | undefined {
   return match?.[1] ?? match?.[2] ?? match?.[3];
 }
 
-function commandAction(input: string, resolve: MessageResolver): CommandAction {
+export function commandAction(input: string, resolve: MessageResolver): CommandAction {
   let command = commandDisplayText(input).replace(POWERSHELL_COMMAND, "").trim();
   for (let setup = SHELL_SETUP.exec(command); setup; setup = SHELL_SETUP.exec(command)) {
     command = command.slice(setup[0].length);
@@ -101,12 +101,17 @@ function commandAction(input: string, resolve: MessageResolver): CommandAction {
   ) {
     return { label: resolve(msg`Run tests`), groupKey: "test", kind: "Test" };
   }
-  if (task === "build" || task?.startsWith("build:") || /^(?:cargo|go) build\b/u.test(invocation)) {
+  if (
+    /^(?:latexmk|pdflatex|xelatex|lualatex|tectonic)(?:\s|$)/u.test(invocation) ||
+    task === "build" ||
+    task?.startsWith("build:") ||
+    /^(?:cargo|go) build\b/u.test(invocation)
+  ) {
     return { label: resolve(msg`Run build`), groupKey: "build", kind: "Tool" };
   }
   if (
     (task && /^(?:check|lint|typecheck|fmt|format)(?:[:-]|$)/u.test(task)) ||
-    /^(?:tsc|eslint|oxlint|prettier)(?:\s|$)/u.test(invocation)
+    /^(?:tsc|eslint|oxlint|prettier|ruff|mypy|pyright)(?:\s|$)/u.test(invocation)
   ) {
     return { label: resolve(msg`Run checks`), groupKey: "check", kind: "Tool" };
   }

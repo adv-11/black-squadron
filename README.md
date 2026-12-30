@@ -1,14 +1,14 @@
-![Black Squadron – See who did what. An unofficial frontend for T3 Code.](media/cover.png)
+![Black Squadron 1, an unofficial frontend for T3 Code.](media/cover.png)
 
-# Black Squadron
+# Black Squadron 1
 
-**[Download the frontend ZIP](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.zip)** · [Watch the 22-second demo](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.mp4) · [Get just the theme](https://github.com/adv-11/black-squadron/releases/latest/download/black-squadron.json) · [Checksums](https://github.com/adv-11/black-squadron/releases/latest/download/SHA256SUMS.txt)
+**[Download the frontend ZIP](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.zip)** · [Watch the 43-second film](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.mp4) · [Get just the theme](https://github.com/adv-11/black-squadron/releases/latest/download/black-squadron.json) · [Checksums](https://github.com/adv-11/black-squadron/releases/latest/download/SHA256SUMS.txt)
 
-Three agents worked on a checkout bug while you were away. Which one found the cause? What changed? Did the tests pass? Follow the branches of the **Agent map** and open **Catch me up** to see what happened.
+See which agent changed a file, which project needs an answer, and whether two training runs are fair to compare. Put the tools you actually use above the chat.
 
-[![Screen recording of a simulated checkout bug. Three branches trace the cause, fix the checkout handler and test retries. The user filters to tests, then reads the brief.](media/walkthrough.gif)](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.mp4)
+[![A staged checkout prompt makes the jump to a three-agent tree in a simulated project.](media/walkthrough.gif)](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.mp4)
 
-*Recorded in the app with a simulated checkout project. The preview plays once. [Open the still image](media/agent-map.png) or click the preview for the captioned 1080p recording.*
+*The preview plays once. [Open the still image](media/agent-map.png) or download the 1080p film with optional English captions. The film uses a staged composer, the real send effect and app captures with simulated projects. The final training layout puts the seed warning beside the chart on wide screens.*
 
 ## Install
 
@@ -20,37 +20,49 @@ Built for **T3 Code Desktop 0.1.16**. You keep your existing desktop app, server
 
 **To switch back**, choose **View → Restore Bundled Frontend**. Your palette is a separate preference in Settings → Appearance. For an update, extract the new ZIP to a fresh folder and select it from View.
 
-## What happened while I was away?
-
-**Catch me up** puts unanswered requests first. Expand an outcome to check its record. Choose **Mark as caught up** to start the next brief from there. The brief uses loaded thread history and flags gaps. With the stock server, the reading position can stay local to this client.
-
-![Catch me up shows the outcome and checkout.ts as the one changed file in the simulated project.](media/brief.png)
-
-**Agent map** puts the run at the root and delegated work on branches. Select **Agents** for the handoffs, **Tests** for the checks, or combine filters. Open a record to inspect the log or diff when available. **Take it apart** separates grouped calls. Drag to orbit, or replay recent events at your own pace.
-
 ## Make the bar yours
 
-![Customize bar with visibility, ordering, context-on-open and theme controls above a simulated agent tree.](media/controls.png)
+Choose the **sliders** at the right end of the bar. Start with **ML** for experiments, **Paper** for research, or **Build** for a hackathon or a large codebase. Hide and reorder individual tools, choose whether Context opens on desktop, or use **Reset** to start over. The bar is saved on this client and applies across projects.
 
-Use the sliders at the right edge to hide panels, reorder them, or stop Context opening on desktop. **Reset** restores the default layout. Send and Steer share a short hyperspace effect. Queue keeps a distinct icon. Reduced motion turns off the flight effect.
+*Simulated checkout project*
 
-| When you want to… | Open |
+![Customize bar with three starting layouts, visibility, ordering and optional failed checks. Simulated project.](media/controls.png)
+
+| If you need to… | Start here |
 | --- | --- |
-| Check how much room the model has left | **Context** shows token usage and remaining capacity when the provider reports them. |
-| Keep an idea out of the conversation | **Scratchpad** saves notes locally by project. Anyone with access to that app profile may be able to read them. Keep secrets elsewhere. |
-| Find a skill for the current task | **Project skills** searches the selected provider’s skills and suggests matches from the project and thread. |
-| Investigate a question | **Deep research** asks your agent for sources, claim confidence and ranked ideas. Check the cited sources yourself. |
-| Challenge an approach | **Critic** asks for weaknesses in severity order and a cheap way to test each one. |
-| Explain the system | **Diagrams** reads supported workflows, package manifests and metrics logs. Inspect connections and export SVG. |
-| Compare model runs | **Training runs** plots numeric series from up to six CSV, TSV or JSONL logs. Refresh to read updated files. |
+| Find the next decision | **Inbox → Needs you** filters loaded threads across connected projects. Open a thread to respond in chat. |
+| Trace an edit | **Agent map → Replay** steps through recorded actions, logs and diffs. Scrubbing never reruns a command. Exit replay to return to current activity. |
+| Check on a failed build | Turn on **Show failed checks near the composer**. Inspect the recorded output or dismiss the hint. It checks the latest run’s most recent 128 visible records. |
+| Check the model’s remaining room | **Context** shows reported usage and capacity. When reports exist on both sides of compaction, compare **Before**, **After** and **Latest**. |
+| Compare experiments | **Training runs** accepts up to six CSV, TSV or JSONL logs. Pick two and scrub their shared steps. Swap the baseline, compare settings and use **Refresh** to reread the logs. |
 
-Research and critique start real provider runs and may use your subscription or credits. Tool access, delegation and structured results depend on the provider. If there’s no structured result, check the thread.
+*Simulated training logs*
+
+![Simulated reward comparison with different random seeds and learning rates.](media/training.png)
+
+In this simulated example the candidate scores 71 against 59 at the same step. Both the seed and learning rate changed. A 12-point difference alone can’t tell you which change helped.
+
+## The other five tools
+
+**Catch me up** puts unanswered requests first. Expand an outcome to see its record. Choose **Mark as caught up** to start the next brief from there. The brief flags gaps in loaded thread history. With the stock server, the reading position can stay local to this client.
+
+*Simulated checkout project*
+
+![Catch me up shows the outcome and checkout.ts as the changed file in the simulated project.](media/brief.png)
+
+- **Scratchpad** keeps project notes on this device, out of chat. Anyone with access to the app profile may be able to read them. Keep secrets elsewhere.
+- **Project skills** searches the selected provider’s skills and suggests matches from the project and thread.
+- **Deep research** asks the agent for sources, confidence in each claim and ranked ideas. Check the cited sources yourself.
+- **Critic** asks for weaknesses in severity order and a cheap way to test each one.
+- **Diagrams** reads supported workflows, package manifests and metric logs. Inspect connections and export SVG.
+
+Research and critique start real provider runs and may use your subscription or credits. Available tools depend on the provider and workspace. Send and Steer share the hyperspace effect. Reduced motion disables it.
 
 ## Measurements
 
-**12 focused tests passed** across the composer controls and diagram parser. The production Agent map entry is **17.7 KiB** gzipped. Catch me up is **4.9 KiB**. These sizes exclude shared dependencies.
+**13 focused tests passed** across the composer controls and diagram parser. The production Agent map entry is **14.6 KiB** gzipped. Catch me up is **4.8 KiB**. These sizes exclude shared dependencies.
 
-On a simulated run with 24 agents and 92 tool calls, grouping the activity and building a four-group tree took **0.0208 ms median** and **0.0331 ms p95** per operation across 50 batch averages on an Intel Core Ultra 7 255H. This measures data processing alone. See [the benchmark, build instructions and test limits](VERIFICATION.md).
+On a simulated run with 24 agents and 92 tool calls, grouping the activity and building a four-group tree took **0.0311 ms median** and **0.0413 ms p95** per operation across 50 batch averages on an Intel Core Ultra 7 255H. This measures data processing alone. See [the benchmark, build instructions and test limits](VERIFICATION.md).
 
 ## Source and credits
 
@@ -58,6 +70,6 @@ This is an independent, unofficial frontend based on [T3 Code](https://github.co
 
 ## What I’d improve next
 
-- **Navigate the tree from the keyboard.** Move between agents with the arrow keys and press Enter to inspect one. Keep camera controls separate.
-- **Answer from the brief.** Jump directly from a pending approval or question to the exact request in chat.
-- **Keep your place.** When a filter changes, preserve the camera and selected agent whenever that agent is still visible.
+- **Remember each project’s bar.** Return to the paper with Critic in reach, then switch to a hackathon with Inbox and Agent map ready.
+- **Copy a comparison as Markdown.** Include both logs, metric, shared step, parameter differences and seed warning so the result can go straight into a lab notebook.
+- **Jump to the exact request.** Open the pending question or approval in chat from Inbox or Catch me up.

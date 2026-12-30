@@ -30,13 +30,13 @@ for (const file of Object.values(JSON.parse(readFileSync(join(dist, ".vite/manif
 }
 cpSync(join(root, "LICENSE"), join(dest, "LICENSE.txt"));
 writeFileSync(join(dest, "INSTALL.txt"), [
-  "Black Squadron 1.0.0 | Unofficial custom frontend for T3 Code Desktop 0.1.16",
+  "Black Squadron 1 (v1.1.0) | Unofficial custom frontend for T3 Code Desktop 0.1.16",
   "Independent project. No affiliation with T3 Tools, Lucasfilm or Disney.",
   "",
   "1. Extract this entire folder to a permanent location.",
   "2. In the desktop app choose View > Use Custom Frontend and select the folder with index.html.",
   "3. Review the trust prompt. Custom frontends can access your session. Only use a build you trust.",
-  "4. Open a chat and use the sliders at the right end of the bar to apply the theme.",
+  "4. Open a chat and use the sliders at the right end of the bar to pick ML, Paper or Build and apply the theme.",
   "",
   "Undo with View > Restore Bundled Frontend. Pick a different theme in Appearance if desired.",
   "Source, checksums and help: https://github.com/adv-11/black-squadron"

@@ -166,48 +166,77 @@ const STEP_KEYS = ["step", "global_step", "iteration", "iter", "epoch", "timeste
 const MAX_SERIES = 8;
 const MAX_POINTS = 1500;
 
-function toSeries(rows: Record<string, unknown>[]): Series[] {
-  const keys = [...new Set(rows.flatMap((row) => Object.keys(row)))];
-  const stepKey = STEP_KEYS.find((key) => keys.includes(key)) ?? null;
-  const numeric = keys.filter(
-    (key) =>
-      key !== stepKey && rows.some((row) => Number.isFinite(Number(row[key])) && row[key] !== ""),
-  );
-  return numeric
-    .flatMap((name) => {
-      const points: Series["points"] = [];
-      const restarts: number[] = [];
-      let previous = -Infinity;
-      rows.forEach((row, index) => {
-        const raw = row[name];
-        if (raw === undefined || raw === null || raw === "") return;
-        const value = Number(raw);
-        const step = stepKey === null ? index : Number(row[stepKey]);
-        if (!Number.isFinite(value) || !Number.isFinite(step)) return;
-        // A step that goes backwards is a resumed or restarted run, not a jump back in time.
-        if (step <= previous) restarts.push(points.length);
-        previous = step;
-        points.push([step, value]);
-      });
-      // One sample is a setting, not a curve.
-      if (points.length < 2) return [];
-      const stride = Math.ceil(points.length / MAX_POINTS);
-      return [
-        {
-          name,
-          points: stride > 1 ? points.filter((_, i) => i % stride === 0) : points,
-          restarts: stride > 1 ? restarts.map((i) => Math.floor(i / stride)) : restarts,
-        },
-      ];
-    })
-    .slice(0, MAX_SERIES);
+export function scalarStepKey(keys: readonly string[]) {
+  return STEP_KEYS.find((key) => keys.includes(key)) ?? null;
 }
 
-/** Reads scalar logs: CSV or TSV with a header row, or one JSON object per line. */
-export function parseScalars(path: string, text: string): Series[] {
-  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
+export const isScalarStepKey = (key: string) => STEP_KEYS.includes(key);
+
+export function scalarNumber(raw: unknown): number | undefined {
+  if (typeof raw !== "number" && (typeof raw !== "string" || raw.trim() === "")) {
+    return undefined;
+  }
+  const number = Number(raw);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+export function scalarSeries(rows: Record<string, unknown>[]): Series[] {
+  const keys = new Set<string>();
+  for (const row of rows) for (const key of Object.keys(row)) keys.add(key);
+  const stepKey = scalarStepKey([...keys]);
+  const series: Series[] = [];
+  for (const name of keys) {
+    if (isScalarStepKey(name)) continue;
+    const points: Series["points"] = [];
+    const restarts: number[] = [];
+    let previous = -Infinity;
+    rows.forEach((row, index) => {
+      const value = scalarNumber(row[name]);
+      const step = stepKey === null ? index : scalarNumber(row[stepKey]);
+      if (value === undefined || step === undefined) return;
+      if (step <= previous) restarts.push(points.length);
+      previous = step;
+      points.push([step, value]);
+    });
+    if (points.length > 1) series.push(sampleSeries({ name, points, restarts }));
+    if (series.length === MAX_SERIES) break;
+  }
+  return series;
+}
+
+function delimitedRows(text: string, separator: string): string[][] {
+  const rows: string[][] = [];
+  let cells: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]!;
+    if (char === '"' && (quoted || cell === "")) {
+      if (quoted && text[index + 1] === '"') {
+        cell += char;
+        index++;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (!quoted && (char === separator || char === "\n")) {
+      cells.push(cell);
+      cell = "";
+      if (char === "\n") {
+        if (cells.length > 1 || cells[0]?.trim()) rows.push(cells);
+        cells = [];
+      }
+    } else if (quoted || char !== "\r" || text[index + 1] !== "\n") {
+      cell += char;
+    }
+  }
+  if (!quoted && (cell || cells.length)) rows.push([...cells, cell]);
+  return rows;
+}
+
+export function scalarRows(path: string, text: string) {
   if (/\.(jsonl|ndjson)$/i.test(path)) {
-    const rows = lines.flatMap((line) => {
+    return text.split(/\r?\n/).flatMap((line) => {
+      if (!line.trim()) return [];
       try {
         const value = JSON.parse(line) as unknown;
         return value && typeof value === "object" && !Array.isArray(value)
@@ -217,18 +246,29 @@ export function parseScalars(path: string, text: string): Series[] {
         return [];
       }
     });
-    return toSeries(rows);
   }
   const separator = /\.tsv$/i.test(path) ? "\t" : ",";
-  const [header, ...body] = lines;
+  const [header, ...body] = delimitedRows(text.trimStart(), separator);
   if (!header) return [];
-  const columns = header.split(separator).map(unquote);
-  return toSeries(
-    body.map((line) => {
-      const cells = line.split(separator);
-      return Object.fromEntries(columns.map((column, i) => [column, unquote(cells[i] ?? "")]));
-    }),
-  );
+  const columns = header.map(unquote);
+  return body.map((cells) => {
+    return Object.fromEntries(columns.map((column, i) => [column, unquote(cells[i] ?? "")]));
+  });
+}
+
+export function sampleSeries({ name, points, restarts }: Series): Series {
+  if (points.length <= MAX_POINTS) return { name, points, restarts };
+  const stride = Math.ceil((points.length - 1) / (MAX_POINTS - 1));
+  return {
+    name,
+    points: points.filter((_, index) => index % stride === 0 || index === points.length - 1),
+    restarts: [...new Set(restarts.map((index) => Math.ceil(index / stride)))],
+  };
+}
+
+/** Reads scalar logs: CSV or TSV with a header row, or one JSON object per line. */
+export function parseScalars(path: string, text: string): Series[] {
+  return scalarSeries(scalarRows(path, text));
 }
 
 export type Placed = { x: number; y: number };

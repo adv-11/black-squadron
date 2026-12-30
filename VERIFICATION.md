@@ -1,4 +1,4 @@
-# Black Squadron 1.0.0
+# Black Squadron 1 · v1.1.0
 
 ## What ships
 
@@ -17,7 +17,7 @@ Use a clean clone, Git, Node.js 26 and the Vite+ CLI (`vp`) on your PATH. Packag
 ```sh
 git clone https://github.com/adv-11/black-squadron.git
 cd black-squadron
-git checkout v1.0.0
+git checkout v1.1.0
 node scripts/build.mjs
 ```
 
@@ -27,14 +27,18 @@ The script fetches the pinned revision into `upstream/`, checks and applies the 
 
 | Check | Result |
 | --- | --- |
-| Production web build on Windows | Passed, 8,139 modules transformed |
-| Focused formatting | 31 files passed |
-| Focused lint and type checks | 28 files passed |
+| Production web build on Windows | Passed, 8,219 modules transformed |
+| Focused formatting | 36 files passed |
+| Focused lint and type checks | 33 files passed |
 | Web translation catalogs | All 11 passed `gt generate --check` |
-| Composer controls and diagram parsing | 12 tests passed using installed Chrome for browser cases |
+| Composer controls and diagram parsing | 13 tests passed using installed Chrome for browser cases |
 | Archive extraction | All files compared byte for byte with the staged package |
 
-The broader `vp run check:changed` run was incomplete. It reported dependency and tooling errors in the mobile, desktop and marketing workspaces, unused exports, and a missing Playwright Chromium executable. Formatting and web catalog failures were corrected and rechecked separately. The complete workspace check has no passing result. Live paid research runs, native mobile clients and compatibility with other desktop versions remain unverified.
+The broader `vp run check:changed` run was incomplete. It reported dependency and tooling errors in the mobile, desktop and marketing workspaces, unused exports, and a missing Playwright Chromium executable. The web catalogs were corrected and rechecked separately. The React Compiler check passed across 32 files. The complete workspace check has no passing result. Live paid research runs, native mobile clients and compatibility with other desktop versions remain unverified.
+
+## Visual checks
+
+The isolated development client used the Replay provider and simulated in-memory project, thread and log data. The UI was inspected at 1440, 720 and 390 CSS pixels in both palette modes. These are responsive web checks. The ZIP does not replace native mobile apps. The film uses staged input and the real send effect, then app captures with editorial framing. Its final training comparison predates a layout refinement in the ZIP.
 
 ## Agent map benchmark
 
@@ -44,7 +48,7 @@ The **simulated** workload has a parent run, 24 agents and 92 repeated tool call
 
 | Environment | Median | p95 |
 | --- | ---: | ---: |
-| Windows, Intel Core Ultra 7 255H, Node.js 26.14.0 | 0.0208 ms | 0.0331 ms |
+| Windows, Intel Core Ultra 7 255H, Node.js 26.14.0 | 0.0311 ms | 0.0413 ms |
 
 These figures measure in-memory processing only. They exclude React rendering, graphics, network latency and model time. They do not establish a frame rate or a speedup over the upstream app.
 
@@ -54,13 +58,19 @@ Production feature chunks measured individually with Node’s `gzipSync`. The to
 
 | Entry | Gzip bytes |
 | --- | ---: |
-| Agent map | 18,162 |
-| Diagrams | 10,120 |
+| Training runs, including the shared YAML parser | 40,145 |
+| Agent map | 14,960 |
+| Diagrams | 10,123 |
 | Deep research and Critic, shared | 5,736 |
-| Catch me up | 4,973 |
-| Training runs | 4,305 |
-| Project skills | 2,511 |
-| Scratchpad | 2,215 |
-| Context window | 1,320 |
+| Catch me up | 4,963 |
+| Map data shared with failed checks | 4,689 |
+| Context window | 3,243 |
+| Inbox | 3,097 |
+| Workspace file reader and shared helpers | 2,983 |
+| Project skills | 2,514 |
+| Scratchpad | 2,209 |
+| Failed checks near the composer | 1,692 |
 | Task schemas | 1,280 |
-| Record detail | 1,060 |
+| Record detail | 1,067 |
+
+Training runs is loaded on demand. It uses the repository’s existing YAML reader for config comparison. The timeline ships inside Agent map.
