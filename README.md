@@ -2,21 +2,27 @@
 
 # Black Squadron 1
 
-**[Download the frontend ZIP](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.zip)** · [Watch the 43-second film](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.mp4) · [Get just the theme](https://github.com/adv-11/black-squadron/releases/latest/download/black-squadron.json) · [Checksums](https://github.com/adv-11/black-squadron/releases/latest/download/SHA256SUMS.txt)
-
 See which agent changed a file, which project needs an answer, and whether two training runs are fair to compare. Put the tools you actually use above the chat.
 
-[![A staged checkout prompt makes the jump to a three-agent tree in a simulated project.](media/walkthrough.gif)](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.mp4)
+**[Watch the film](#watch-the-film)** · [Install](#install) · [Customize the bar](#make-the-bar-yours)
 
-*The preview plays once. [Open the still image](media/agent-map.png) or download the 1080p film with optional English captions. The film uses a staged composer, the real send effect and app captures with simulated projects. The final training layout puts the seed warning beside the chart on wide screens.*
+## Watch the film
+
+https://github.com/user-attachments/assets/e89c6f95-2c97-4512-a9ab-d3279d3b54ff
+
+*43 seconds · Simulated projects and staged input. The current desktop layout places the seed warning beside the chart.*
+
+[Download the captioned MP4 (13.1 MB)](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.mp4)
 
 ## Install
 
 Built for **T3 Code Desktop 0.1.16**. You keep your existing desktop app, server and providers. Other versions may use a different protocol.
 
-1. [Download Black-Squadron.zip](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.zip) and extract it somewhere permanent. Use the release ZIP, as GitHub’s automatic source archive requires a build.
+1. [Download Black-Squadron.zip (78.6 MB)](https://github.com/adv-11/black-squadron/releases/latest/download/Black-Squadron.zip) and extract it somewhere permanent. Use the release ZIP, as GitHub’s automatic source archive requires a build.
 2. In the desktop app, choose **View → Use Custom Frontend…** and select the extracted folder containing `index.html`. On Windows, press **Alt** to reveal the menu if it’s hidden.
 3. Review the trust prompt. A custom frontend has access to your session. Only continue if you trust the code. Open a chat and choose **Customize bar → Use Black Squadron theme** for the black and crimson look. Choose **Dark** in Appearance if you use a light system theme.
+
+[Download just the theme (JSON, 3.3 KB)](https://github.com/adv-11/black-squadron/releases/latest/download/black-squadron.json) · [Download checksums (TXT, 332 bytes)](https://github.com/adv-11/black-squadron/releases/latest/download/SHA256SUMS.txt)
 
 **To switch back**, choose **View → Restore Bundled Frontend**. Your palette is a separate preference in Settings → Appearance. For an update, extract the new ZIP to a fresh folder and select it from View.
 
